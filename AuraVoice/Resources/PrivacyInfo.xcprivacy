@@ -70,8 +70,10 @@
         </dict>
         <dict>
             <!--
-                Cihaz kimligi (identifierForVendor). Kota senkronu her
-                istekte `deviceId` gonderiyor; iki modda da.
+                Cihaz kimligi: Keychain'de saklanan rastgele kurulum kimligi
+                (QuotaInstallationID). identifierForVendor DEGIL; uygulama
+                silinip yeniden kurulsa da degismiyor. Kota senkronu her
+                istekte `deviceId` olarak gonderiyor; iki modda da.
             -->
             <key>NSPrivacyCollectedDataType</key>
             <string>NSPrivacyCollectedDataTypeDeviceID</string>

@@ -97,6 +97,13 @@ public final class RecordingSessionModel {
     /// Motor çalışmadan önce yazılan not. Hata durumunda tekrar denemek için
     /// elde tutuluyor.
     public private(set) var pendingNote: NoteSummary?
+    /// Not deposuna EN AZ BİR yazma başarılı oldu mu.
+    ///
+    /// Başarısızlık paneli "kayıt notlarına kaydedildi" diyebilmek için buna
+    /// bakıyor. Disk dolduğunda (bu dalgada eklenen `.writeFailed` durumu)
+    /// SwiftData kaydı da büyük olasılıkla düşüyor; o durumda o söz yalan olur
+    /// ve dosya bir sonraki açılışta yetim sayılıp silinirdi.
+    public private(set) var isNoteSaved = false
     /// Akış bitti; ekran kapanmalı. `onFinish` tam BİR kez çağrıldıktan sonra
     /// doğru olur.
     public private(set) var isClosed = false
@@ -220,7 +227,7 @@ public final class RecordingSessionModel {
 
     private func persistAndProcess(_ note: NoteSummary) async {
         guard !isDiscarded else { return }
-        _ = try? await repository.insert(note)
+        await saveNote(note)
 
         // Silme, yazma sürerken gelmiş olabilir: o durumda silme isteği notu
         // henüz bulamadı ve bu yazma onu diriltti. Geri al.
@@ -316,13 +323,32 @@ public final class RecordingSessionModel {
             updated.processingState = .failed
             updated.failureReason = reason
             pendingNote = updated
-            _ = try? await repository.insert(updated)
+            await saveNote(updated)
 
             guard !isDiscarded else {
                 _ = try? await repository.delete(id: updated.id)
                 return
             }
             phase = .processingFailed(reason)
+        }
+    }
+
+    /// Notu yazar; yazılamazsa ses dosyasını KORUMAYA alır.
+    ///
+    /// Not yoksa dosyayı hiçbir şey referans etmiyor ve `stopRecording` aktif
+    /// kayıt işaretini çoktan kaldırdı: bir sonraki açılışta yetim temizliği
+    /// onu silerdi. Dosyayı yeniden "aktif" işaretlemek onu hem temizlikten
+    /// koruyor hem de açılış kurtarmasının ona `.failed` bir not yazmasını
+    /// sağlıyor — çökmüş bir kaydın izlediği yolun aynısı.
+    private func saveNote(_ note: NoteSummary) async {
+        do {
+            _ = try await repository.insert(note)
+            isNoteSaved = true
+        } catch {
+            guard !isNoteSaved, let fileName = note.audioFileName else { return }
+            AudioRecorderService.markActive(
+                AudioRecorderService.recordingsDirectoryURL.appendingPathComponent(fileName)
+            )
         }
     }
 

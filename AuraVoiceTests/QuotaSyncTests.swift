@@ -280,6 +280,28 @@ struct QuotaServerStateTests {
         let stored = storage.readPeriodStart()
         #expect(stored != nil && stored! > staleAnchor && stored! <= now)
     }
+
+    @Test("Yarım kalmış çıpa/dönem yazması bedava dolum vermiyor")
+    func tornAnchorWriteDoesNotRefill() {
+        // `apply` çıpayı yazdı, dönem başı yazması düştü: çıpa yeni, dönem başı
+        // eski kaldı ve iki değer artık aynı ızgarada değil. Sunucu bakiyesi 0.
+        // Yerel yenileme bunu "ay doldu" diye okusaydı iki havuzu tam plana
+        // doldururdu.
+        let now = epoch.addingTimeInterval(50 * 24 * 60 * 60)
+        let (quota, storage) = makeQuota(
+            offlineSeconds: 0, onlineSeconds: 0,
+            offlinePlanMinutes: 20, onlinePlanMinutes: 10,
+            periodStart: epoch
+        )
+        // Yeni çıpa: 7 gün önce. Eski dönem başı (epoch) bu ızgarada sınır değil.
+        let newAnchor = now.addingTimeInterval(-7 * 24 * 60 * 60)
+        storage.writePeriodAnchor(newAnchor)
+
+        #expect(quota.getRemainingSeconds(.offline, now: now) == 0)
+        #expect(quota.getRemainingSeconds(.online, now: now) == 0)
+        // Dönem başı yeni ızgaraya onarıldı.
+        #expect(storage.readPeriodStart() == newAnchor)
+    }
 }
 
 // MARK: - Senkron servisi

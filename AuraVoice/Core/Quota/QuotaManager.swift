@@ -822,9 +822,9 @@ public final class QuotaManager: @unchecked Sendable {
         }
 
         // Dönem en sonda: önceki yazmalardan biri düşerse dönem ilerlemesin.
-        // Çıpa dönemden ÖNCE: çıpa yazılıp dönem yazılamazsa bir sonraki
-        // okumada yerel yenileme aynı sınıra kendisi varıyor; ters sırada
-        // eski çıpanın ızgarası yeni dönemin içine düşebilirdi.
+        // Çıpa yazılıp dönem yazılamazsa iki değer ayrı ızgaralarda kalıyor;
+        // `renewIfNeededLocked` bunu yarım kalmış yazma olarak tanıyıp
+        // bakiyeye dokunmadan yalnız dönem başını onarıyor.
         let normalized = Self.currentPeriodStart(anchor: state.periodStart, now: now, calendar: calendar)
         guard storage.writePeriodAnchor(state.periodStart) else { return false }
         return storage.writePeriodStart(normalized)
@@ -877,6 +877,21 @@ public final class QuotaManager: @unchecked Sendable {
 
         let anchor = periodAnchorLocked(fallback: start)
         let current = Self.currentPeriodStart(anchor: anchor, now: now, calendar: calendar)
+
+        // YARIM KALMIŞ YAZMA: dönem başı çıpanın ızgarasında bir sınır değil.
+        //
+        // Çıpa ile dönem başı her yazma yolunda (kurulum, `setPlan`, `apply`,
+        // bu yenileme) birlikte ve aynı ızgarada yazılıyor. İkisi ayrışmışsa
+        // ikinci Keychain yazması düşmüş demektir. Bunu "ay doldu" diye
+        // okumak iki havuzu tam plana doldururdu — `apply` sonrasında az önce
+        // yazılan sunucu bakiyesini silip bedava bir aylık dolum vermek. Bu
+        // yüzden bakiyeye DOKUNMADAN yalnız dönem başı onarılıyor.
+        let startOnGrid = Self.currentPeriodStart(anchor: anchor, now: start, calendar: calendar)
+        guard abs(startOnGrid.timeIntervalSince(start)) < 1 else {
+            storage.writePeriodStart(current)
+            return
+        }
+
         guard current > start else { return }
 
         // Önce iki bakiye, sonra dönem. Ters sırada olsaydı bakiye yazımı

@@ -12361,6 +12361,60 @@
         }
       }
     },
+    "Kayıt nota yazılamadı ama ses dosyası korunuyor. Uygulamayı yeniden açtığında notlarında görünecek.": {
+      "comment": "Kayıt ekranı, işleme başarısız ve NOT YAZILAMADIĞINDA (ör. disk dolu). Ses dosyası korumaya alındı ve bir sonraki açılışta nota çevrilecek.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر حفظ التسجيل كملاحظة، لكن ملف الصوت محفوظ. سيظهر في ملاحظاتك عند إعادة فتح التطبيق."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "রেকর্ডিংটি নোট হিসেবে সেভ করা যায়নি, তবে অডিও ফাইলটি রাখা আছে। অ্যাপটি আবার খুললে এটি আপনার নোটে দেখা যাবে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The recording couldn't be saved as a note, but the audio file is kept. It will appear in your notes when you reopen the app."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo guardar la grabación como nota, pero el archivo de audio se conserva. Aparecerá en tus notas cuando vuelvas a abrir la app."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’enregistrement n’a pas pu être enregistré comme note, mais le fichier audio est conservé. Il apparaîtra dans vos notes à la réouverture de l’app."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रिकॉर्डिंग नोट के रूप में सेव नहीं हो सकी, लेकिन ऑडियो फ़ाइल सुरक्षित है। ऐप दोबारा खोलने पर यह आपके नोट्स में दिखेगी।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kayıt nota yazılamadı ama ses dosyası korunuyor. Uygulamayı yeniden açtığında notlarında görünecek."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音未能保存为笔记，但音频文件已保留。重新打开应用后，它会出现在你的笔记中。"
+          }
+        }
+      }
+    },
     "Kayıt notlarına kaydedildi, sesi duruyor. İstediğin zaman tekrar deneyebilirsin.": {
       "comment": "Hata panelinde güven verici açıklama satırı",
       "extractionState": "manual",

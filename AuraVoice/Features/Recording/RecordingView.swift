@@ -499,7 +499,11 @@ public struct RecordingView: View {
 
             // Söz not detayındaki yeniden işleme kartına dayanıyor: ekran
             // kapandıktan sonra da `.failed` not oradan tekrar işlenebiliyor.
-            Text("Kayıt notlarına kaydedildi, sesi duruyor. İstediğin zaman tekrar deneyebilirsin.")
+            // Söz yalnız not gerçekten yazıldıysa veriliyor; yazılamadıysa
+            // dosya korumada ve bir sonraki açılışta nota çevriliyor.
+            Text(session.isNoteSaved
+                 ? String(localized: "Kayıt notlarına kaydedildi, sesi duruyor. İstediğin zaman tekrar deneyebilirsin.")
+                 : String(localized: "Kayıt nota yazılamadı ama ses dosyası korunuyor. Uygulamayı yeniden açtığında notlarında görünecek."))
                 .font(AuraFont.bodySmall)
                 .foregroundStyle(AuraTheme.onSurfaceVariant)
                 .frame(maxWidth: .infinity, alignment: .leading)

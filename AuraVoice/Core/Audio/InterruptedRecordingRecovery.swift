@@ -294,12 +294,21 @@ extension AudioRecorderService {
     public nonisolated static func interruptedRecordingFileNames(
         defaults: UserDefaults = AuraSharedContract.sharedDefaults()
     ) -> [String] {
-        let live = liveRecording.current
+        // OKUMA SIRASI BİLİNÇLİ: önce kalıcı işaretler, EN SON canlı kayıt.
+        //
+        // `startRecording` tersi sırayla yazıyor: önce canlı kaydı (`set`),
+        // sonra kalıcı işareti (`markActive`). Okuyucu canlıyı ÖNCE okusaydı,
+        // açılış kurtarması "canlı yok" görüp hemen ardından yeni kaydın aktif
+        // işaretini okuyabilir ve henüz yazılmakta olan dosyayı "yarım kalmış"
+        // sayardı — 1 saniyeden kısaysa SİLER, değilse aynı dosyaya ikinci bir
+        // not yazardı. Canlıyı en son okumak, kalıcı işarette görülen her yeni
+        // dosyanın canlı kayıtta da görülmesini garanti ediyor.
         var names = defaults.stringArray(forKey: interruptedRecordingsKey) ?? []
         if let active = defaults.string(forKey: AuraSharedContract.activeRecordingKey),
            !names.contains(active) {
             names.append(active)
         }
+        let live = liveRecording.current
         return names.filter { $0 != live }
     }
 
@@ -319,6 +328,12 @@ extension AudioRecorderService {
         var recovered: [InterruptedRecording] = []
 
         for name in interruptedRecordingFileNames(defaults: defaults) {
+            // Liste ile bu satır arasında yeni bir kayıt başlamış olabilir.
+            // Dosyaya dokunan her adımdan (onarım, silme) hemen önce canlı
+            // kayda bir kez daha bakılıyor: yazılmakta olan dosyanın başlığını
+            // yeniden yazmak ya da onu silmek kaydı kaybettirirdi.
+            guard liveRecording.current != name else { continue }
+
             let url = directory.appendingPathComponent(name)
 
             guard FileManager.default.fileExists(atPath: url.path) else {

@@ -460,15 +460,23 @@ struct DepolamaInterruptedRecordingTests {
         let (manager, directory) = try await makeDepolamaManager()
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = try writeDepolamaFile("rec_korunan.wav", in: directory)
+        // Kontrol yetimi: aynı temizlik onu SİLMELİ. Yoksa temizliğin hiç
+        // çalışmadığını (boş veritabanı koruması gibi) korunmayla karıştırırdık.
+        let orphan = try writeDepolamaFile("rec_yetim.wav", in: directory)
 
-        _ = try await manager.adoptInterruptedRecording(
+        let outcome = try await manager.adoptInterruptedRecording(
             fileName: "rec_korunan.wav",
             durationSeconds: 90,
             allowEphemeralStore: true
         )
+        guard case .adopted = outcome else {
+            Issue.record("Dosya nota bağlanmalıydı: \(outcome)")
+            return
+        }
         _ = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true, minimumAge: 0)
 
         #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(!FileManager.default.fileExists(atPath: orphan.path))
     }
 }
 

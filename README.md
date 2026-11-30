@@ -204,7 +204,7 @@ izleme (tracking) hiçbirinde yok.
 |---|---|---|---|---|
 | Audio Data | `…DataTypeAudioData` | Ses kaydı; yalnız Online modda, deşifre için | proxy → Groq | Evet |
 | Other User Content | `…DataTypeOtherUserContent` | Deşifre metni; yalnız Online modda, özetleme için | proxy → Anthropic | Evet |
-| Device ID | `…DataTypeDeviceID` | `identifierForVendor`; kota senkronunda, iki modda da | AuraVoice proxy | Evet |
+| Device ID | `…DataTypeDeviceID` | Keychain'de saklanan rastgele kurulum kimliği (`QuotaInstallationID`, yeniden kurulumda **kalıcı**); kota senkronunda, iki modda da | AuraVoice proxy | Evet |
 | Other Usage Data | `…DataTypeOtherUsageData` | Havuz başına harcanan toplam saniye; kota senkronunda | AuraVoice proxy | Evet |
 
 "Kimliğe bağlı" neden hepsinde Evet: proxy rotasında her istek kullanıcının
