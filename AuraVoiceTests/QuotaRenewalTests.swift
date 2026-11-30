@@ -161,16 +161,158 @@ struct QuotaRenewalTests {
 
     @Test("Plan değişimi bakiyeyi ve dönemi birlikte yazar")
     func setPlanWritesBoth() {
-        // Eski plan 30 dk, bakiye 0: bu dönem 30 dakikanın tamamı harcanmış.
-        // Yeni planda da harcanmış sayılıyor; bakiye farkı alıyor.
+        // GÜNCELLENDİ: eskiden burada fark bekleniyordu (2970 / 1170). Satın
+        // alma (`startsNewPeriod: true`, varsayılan) yeni bir fatura dönemi
+        // başlatıyor ve kullanıcı o dönemin tamamını ödüyor; bakiye yeni
+        // planın TAM değeri olmalı. Fark kuralı yalnız geri yükleme için
+        // (`KotaPlanChangeTests.restoreKeepsPeriod`).
         let (quota, storage) = makeManager(seconds: 0, periodStart: day(2026, 3, 10))
 
         #expect(quota.setPlan(offlineMinutes: 3_000, onlineMinutes: 1_200, now: day(2026, 3, 20)))
-        #expect(quota.getRemainingMinutes(.offline, now: day(2026, 3, 21)) == 2_970)
-        #expect(quota.getRemainingMinutes(.online, now: day(2026, 3, 21)) == 1_170)
+        #expect(quota.getRemainingMinutes(.offline, now: day(2026, 3, 21)) == 3_000)
+        #expect(quota.getRemainingMinutes(.online, now: day(2026, 3, 21)) == 1_200)
         #expect(quota.planMonthlyMinutes(.offline) == 3_000)
         #expect(quota.planMonthlyMinutes(.online) == 1_200)
         #expect(storage.readPeriodStart() == day(2026, 3, 20))
+    }
+}
+
+// MARK: - Saat dilimi kayması
+
+private func zonedCalendar(_ identifier: String) -> Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = TimeZone(identifier: identifier)!
+    return calendar
+}
+
+/// 2026'da UTC saatiyle bir an — beklenen değerler elle yazılabilsin diye.
+private func utcMoment(_ month: Int, _ dayOfMonth: Int, _ hour: Int, _ minute: Int = 0) -> Date {
+    utcCalendar().date(from: DateComponents(year: 2026, month: month, day: dayOfMonth, hour: hour, minute: minute))!
+}
+
+@Suite("Saat dilimi değişiminde yenileme", .serialized)
+struct QuotaTimeZoneShiftTests {
+
+    /// Çıpa: 15 Mart 2026 07:00 UTC = İstanbul 10:00 = Londra 07:00 (GMT;
+    /// İngiltere yaz saatine 29 Mart'ta geçiyor).
+    private let anchor = utcMoment(3, 15, 7)
+
+    private func makeQuota(
+        seconds: Double,
+        periodStart: Date,
+        readerZone: String
+    ) -> (QuotaManager, InMemoryQuotaStorage) {
+        let storage = InMemoryQuotaStorage(
+            offlineSeconds: seconds,
+            onlineSeconds: seconds,
+            bootstrapped: true,
+            periodStart: periodStart,
+            offlinePlanMinutes: 20,
+            onlinePlanMinutes: 10,
+            periodAnchor: anchor
+        )
+        return (QuotaManager(storage: storage, calendar: zonedCalendar(readerZone)), storage)
+    }
+
+    @Test("Senaryonun ızgaraları gerçekten bir saat kayık")
+    func scenarioGridsDiffer() {
+        // Testlerin dayandığı varsayım: aynı çıpadan İstanbul takvimiyle
+        // 07:00 UTC, Londra takvimiyle (yaz saati) 06:00 UTC çıkıyor.
+        let istanbul = zonedCalendar("Europe/Istanbul")
+        let london = zonedCalendar("Europe/London")
+        #expect(istanbul.date(byAdding: .month, value: 1, to: anchor) == utcMoment(4, 15, 7))
+        #expect(london.date(byAdding: .month, value: 1, to: anchor) == utcMoment(4, 15, 6))
+    }
+
+    @Test("İstanbul'da yazılan dönem Londra'da okununca ay dolunca dolum yapılıyor")
+    func shiftedStartStillRenews() {
+        // Eskiden: dönem başı (07:00) Londra ızgarasında (06:00) değil →
+        // "yarım yazma" dalı → dolumsuz onarım → kullanıcı Mayıs dolumunu
+        // kaybediyordu.
+        let (quota, storage) = makeQuota(
+            seconds: 0,
+            periodStart: utcMoment(4, 15, 7),
+            readerZone: "Europe/London"
+        )
+        let now = utcMoment(5, 16, 12)
+
+        #expect(quota.getRemainingMinutes(.offline, now: now) == 20)
+        #expect(quota.getRemainingMinutes(.online, now: now) == 10)
+        // Dönem başı okuyan (Londra) ızgarasının Mayıs sınırına taşındı.
+        #expect(storage.readPeriodStart() == utcMoment(5, 15, 6))
+    }
+
+    @Test("Kayma sınır geçmeden erken dolum vermiyor")
+    func shiftedStartDoesNotRefillEarly() {
+        let (quota, storage) = makeQuota(
+            seconds: 0,
+            periodStart: utcMoment(4, 15, 7),
+            readerZone: "Europe/London"
+        )
+        let now = utcMoment(5, 1, 12)
+
+        #expect(quota.getRemainingSeconds(.offline, now: now) == 0)
+        #expect(quota.getRemainingSeconds(.online, now: now) == 0)
+        // Bakiyeye dokunulmadan okuyan ızgaraya oturtuldu.
+        #expect(storage.readPeriodStart() == utcMoment(4, 15, 6))
+        #expect(quota.nextRenewalDate(now: now) == utcMoment(5, 15, 6))
+    }
+
+    @Test("Okuyan ızgaranın sınırı daha geçse aynı dönem iki kez dolmuyor")
+    func readerBoundaryLaterDoesNotDoubleRefill() {
+        // Londra'da 06:00 UTC'de yenilenmiş (300 sn kalmış), İstanbul'da
+        // okunuyor: İstanbul ızgarasının Nisan sınırı 07:00 UTC. O sınır
+        // geldiğinde ikinci bir Nisan dolumu OLMAMALI.
+        let (quota, storage) = makeQuota(
+            seconds: 300,
+            periodStart: utcMoment(4, 15, 6),
+            readerZone: "Europe/Istanbul"
+        )
+        let halfPastSix = utcMoment(4, 15, 6, 30)
+
+        #expect(quota.getRemainingSeconds(.offline, now: halfPastSix) == 300)
+        #expect(storage.readPeriodStart() == utcMoment(4, 15, 7))
+        // Gösterilen yenileme, dolumun GERÇEKTEN olacağı an: 07:00 değil Mayıs.
+        #expect(quota.nextRenewalDate(now: halfPastSix) == utcMoment(5, 15, 7))
+
+        #expect(quota.getRemainingSeconds(.offline, now: utcMoment(4, 15, 8)) == 300)
+        #expect(quota.getRemainingMinutes(.offline, now: utcMoment(5, 15, 8)) == 20)
+    }
+
+    @Test("Yakın sınır yalnız tolerans içinde aranıyor")
+    func nearbyBoundaryRespectsTolerance() {
+        let calendar = utcCalendar()
+        let anchor = day(2026, 3, 10)
+
+        #expect(QuotaManager.nearbyBoundary(
+            anchor: anchor, to: day(2026, 4, 10).addingTimeInterval(3_600), calendar: calendar
+        ) == day(2026, 4, 10))
+        #expect(QuotaManager.nearbyBoundary(
+            anchor: anchor, to: day(2026, 4, 9), calendar: calendar
+        ) == day(2026, 4, 10))
+        // Dört gün uzak: kayma değil, yarım kalmış yazma.
+        #expect(QuotaManager.nearbyBoundary(anchor: anchor, to: day(2026, 4, 14), calendar: calendar) == nil)
+        // Çıpadan önce: çıpa her takvimde aynı an, kayma olamaz.
+        #expect(QuotaManager.nearbyBoundary(anchor: anchor, to: day(2026, 3, 9), calendar: calendar) == nil)
+    }
+
+    @Test("Izgaradan uzak dönem başı hâlâ yarım yazma: dolumsuz onarılıyor")
+    func farOffGridStartIsStillRepairedWithoutRefill() {
+        let storage = InMemoryQuotaStorage(
+            offlineSeconds: 0,
+            onlineSeconds: 0,
+            bootstrapped: true,
+            periodStart: day(2026, 3, 25),
+            offlinePlanMinutes: 20,
+            onlinePlanMinutes: 10,
+            periodAnchor: day(2026, 3, 10)
+        )
+        let quota = QuotaManager(storage: storage, calendar: utcCalendar())
+        let now = day(2026, 4, 20)
+
+        #expect(quota.getRemainingSeconds(.offline, now: now) == 0)
+        #expect(quota.getRemainingSeconds(.online, now: now) == 0)
+        #expect(storage.readPeriodStart() == day(2026, 4, 10))
     }
 }
 

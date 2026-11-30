@@ -199,6 +199,9 @@ public final class NoteDetailViewModel {
             }
         } catch {
             // Kaydedilmemiş işaret ekranda "kaydedilmiş" gibi durmasın.
+            // `reload` ancak depo başarısız yazmayı GERİ ALDIĞI için doğru
+            // değeri getiriyor (bkz. `DatabaseManager.commit`); eskiden aynı
+            // bağlamda bekleyen İŞARETLİ hâli okuyup geri koyuyordu.
             if note.summaryMarkdown == optimistic { note.summaryMarkdown = previous }
             await reload()
             errorMessage = String(localized: "Değişiklik kaydedilemedi: \(error.localizedDescription)")

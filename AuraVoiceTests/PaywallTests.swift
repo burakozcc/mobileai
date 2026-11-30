@@ -158,8 +158,8 @@ struct PaywallViewModelTests {
         #expect(!viewModel.isLoading)
     }
 
-    @Test("Satın alma iki planın farkını her havuza ekliyor")
-    func purchaseAddsPlanDifference() async {
+    @Test("Satın alma her havuza yeni planın tamamını veriyor")
+    func purchaseGrantsFullPlan() async {
         let quota = makeQuota(seconds: 0)
         let plans = await LocalSubscriptionProvider().loadPlans()
         let viewModel = PaywallViewModel(
@@ -177,11 +177,12 @@ struct PaywallViewModelTests {
         await viewModel.load()
         await viewModel.purchase(plans[1])
 
-        // Plan yazılmamış depo ücretsiz plan (20 / 10 dk) sayılıyor ve bakiye
-        // sıfır: ücretsiz dakikanın tamamı bu dönem harcanmış. Yeni planda da
-        // harcanmış sayılıyor → 3000 − 20 ve 1200 − 10.
-        #expect(quota.getRemainingMinutes(.offline) == 2_980)
-        #expect(quota.getRemainingMinutes(.online) == 1_190)
+        // GÜNCELLENDİ: eskiden 3000 − 20 ve 1200 − 10 bekleniyordu (fark
+        // kuralı). Ücretsiz dakikasını bitirmiş kullanıcı (bakiye 0) Pro alınca
+        // ekrandaki mesaj "aylık 3000 / 1200 dakika" diyor; satın alma yeni
+        // bir fatura dönemi başlatıyor ve tamamı verilmeli.
+        #expect(quota.getRemainingMinutes(.offline) == 3_000)
+        #expect(quota.getRemainingMinutes(.online) == 1_200)
         #expect(viewModel.activePlanID == "aura.pro.monthly")
         #expect(viewModel.message != nil)
     }
@@ -289,12 +290,15 @@ struct PaywallViewModelTests {
             quotaManager: quota
         )
 
+        // GÜNCELLENDİ: ilk satın alma artık tam plan veriyor (3000, eskiden
+        // 2980); 1000 dakika harcanınca 2000 kalıyor. Testin asıl iddiası
+        // değişmedi: aynı planı ikinci kez almak bakiyeye dokunmuyor.
         await viewModel.purchase(plans[1])
         try quota.deductUsage(durationSeconds: 60_000, lane: .offline)
-        #expect(quota.getRemainingMinutes(.offline) == 1_980)
+        #expect(quota.getRemainingMinutes(.offline) == 2_000)
 
         await viewModel.purchase(plans[1])
-        #expect(quota.getRemainingMinutes(.offline) == 1_980)
+        #expect(quota.getRemainingMinutes(.offline) == 2_000)
     }
 }
 
@@ -328,8 +332,12 @@ struct KotaPlanChangeTests {
         #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 30)
     }
 
-    @Test("Ücretsize iniş farkı geri alıyor, sıfırın altına inmiyor")
+    @Test("Dönem ortası ücretsize iniş farkı geri alıyor, sıfırın altına inmiyor")
     func downgradeSubtractsDifference() {
+        // GÜNCELLENDİ: `startsNewPeriod: false` açıkça geçiliyor. Fark kuralı
+        // artık yalnız dönem başlatmayan değişimin (geri yükleme, sunucunun
+        // dönem ortası inişi) kuralı; varsayılan (satın alma) yeni dönem
+        // başlatıp tam plan veriyor ve bu test o yolu sınamıyor.
         let storage = InMemoryQuotaStorage(
             offlineSeconds: 100 * 60, onlineSeconds: 5_000 * 60,
             bootstrapped: true, periodStart: day(3, 10),
@@ -337,7 +345,7 @@ struct KotaPlanChangeTests {
         )
         let quota = QuotaManager(storage: storage, calendar: utc())
 
-        #expect(quota.setPlan(offlineMinutes: 20, onlineMinutes: 10, now: day(3, 20)))
+        #expect(quota.setPlan(offlineMinutes: 20, onlineMinutes: 10, startsNewPeriod: false, now: day(3, 20)))
 
         // 100 − 2980 → 0 (kırpılıyor); 5000 − 1190 = 3810
         #expect(quota.getRemainingMinutes(.offline, now: day(3, 20)) == 0)
@@ -356,8 +364,53 @@ struct KotaPlanChangeTests {
 
         #expect(quota.setPlan(offlineMinutes: 20, onlineMinutes: 20, now: day(3, 20)))
 
-        // Plan kovası 0 + 10 dk, ek kova 45 dk.
-        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 55)
+        // GÜNCELLENDİ: eskiden plan kovası 0 + 10 dk (fark) → toplam 55
+        // bekleniyordu. Satın alma yeni dönem başlatıyor: plan kovası tam
+        // 20 dk, ek kova (bilet) olduğu gibi 45 dk → 65.
+        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 65)
         #expect(quota.topUpSeconds(.online) == 2_700)
+        // Planı değişmeyen havuz da yeni dönemin değerine dolduruluyor: dönem
+        // başı bugüne taşındı, eski yenileme günü artık gelmeyecek.
+        #expect(quota.getRemainingMinutes(.offline, now: day(3, 20)) == 20)
+        #expect(storage.readPeriodStart() == day(3, 20))
+    }
+
+    @Test("Ücretsiz dakika bitmişken satın alma tam Pro veriyor")
+    func purchaseAfterFreeMinutesGivesFullPlan() {
+        // Hatanın kendisi: ücretsiz plan (20 / 10 dk) tamamen harcanmış,
+        // bakiye 0. Eski fark kuralıyla Pro (250 / 200) alan kullanıcı
+        // 230 / 190 alıyordu; mesaj 250 / 200 vaat ediyor.
+        let storage = InMemoryQuotaStorage(
+            offlineSeconds: 0, onlineSeconds: 0,
+            bootstrapped: true, periodStart: day(3, 10),
+            offlinePlanMinutes: 20, onlinePlanMinutes: 10
+        )
+        let quota = QuotaManager(storage: storage, calendar: utc())
+
+        #expect(quota.setPlan(offlineMinutes: 250, onlineMinutes: 200, now: day(3, 20)))
+
+        #expect(quota.getRemainingMinutes(.offline, now: day(3, 20)) == 250)
+        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 200)
+        #expect(quota.planMonthlyMinutes(.offline) == 250)
+        #expect(quota.planMonthlyMinutes(.online) == 200)
+        // Yeni dönem satın alma gününden başlıyor.
+        #expect(quota.nextRenewalDate(now: day(3, 20)) == day(4, 20))
+    }
+
+    @Test("Aynı planı yeniden satın almak bedava dolum vermiyor")
+    func repurchasingSamePlanDoesNothing() {
+        let storage = InMemoryQuotaStorage(
+            offlineSeconds: 40 * 60, onlineSeconds: 7 * 60,
+            bootstrapped: true, periodStart: day(3, 10),
+            offlinePlanMinutes: 250, onlinePlanMinutes: 200
+        )
+        let quota = QuotaManager(storage: storage, calendar: utc())
+
+        #expect(quota.setPlan(offlineMinutes: 250, onlineMinutes: 200, now: day(3, 20)))
+
+        #expect(quota.getRemainingMinutes(.offline, now: day(3, 20)) == 40)
+        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 7)
+        // Dönem de yerinde: plan aynıysa hiçbir şeye dokunulmuyor.
+        #expect(storage.readPeriodStart() == day(3, 10))
     }
 }

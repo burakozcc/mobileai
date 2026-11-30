@@ -649,12 +649,19 @@ public final class QuotaManager: @unchecked Sendable {
     /// olsaydı kullanıcı iki yenileme günü ezberlemek zorunda kalırdı.
     ///
     /// Yenilenen yalnızca PLAN kovası; ek kova bu tarihte değişmiyor.
+    ///
+    /// Hesap `now`dan DEĞİL, `max(now, dönemBaşı)`ndan yapılıyor. Yenileme
+    /// ancak `currentPeriodStart > dönemBaşı` olunca oluyor; dönem başı
+    /// `now`ın ilerisindeyse (saat dilimi kaymasında okuyan ızgaraya
+    /// oturtulan sınır, ya da geri alınmış saat) `now`dan sonraki ilk sınırda
+    /// dolum OLMUYOR. O tarihi göstermek widget'a ve paywall'a gerçekleşmeyecek
+    /// bir yenileme vaat etmekti.
     public func nextRenewalDate(now: Date = Date()) -> Date? {
         lock.lock(); defer { lock.unlock() }
         bootstrapIfNeededLocked(now: now)
         guard let start = storage.readPeriodStart() else { return nil }
         let anchor = periodAnchorLocked(fallback: start)
-        return Self.nextPeriodStart(anchor: anchor, now: now, calendar: calendar)
+        return Self.nextPeriodStart(anchor: anchor, now: max(now, start), calendar: calendar)
     }
 
     // MARK: Yazma
@@ -811,16 +818,26 @@ public final class QuotaManager: @unchecked Sendable {
     /// bugüne taşıyordu; "Satın alımları geri yükle" de bunu çağırdığı için
     /// dakikası biten abone düğmeye basarak sınırsız dolum alabiliyordu.
     ///
-    /// Plan DEĞİŞTİYSE bakiye yeni plana eşitlenmiyor, iki plan arasındaki
-    /// FARK kadar oynuyor: bu dönem harcanan dakika yeni planda da harcanmış
-    /// sayılıyor. Yükseltme farkı ekliyor, ücretsize iniş aynı farkı geri
-    /// alıyor (sıfırın altına inmeden) — git-gel yaparak dakika kazanılamıyor.
-    /// Ek kova (bilet dakikası) plandan bağımsız; ona dokunulmuyor.
+    /// Plan DEĞİŞTİYSE bakiyenin ne olacağı dönemin başlayıp başlamadığına bağlı:
+    ///
+    /// - `startsNewPeriod == true` (SATIN ALMA): mağaza bugün yeni bir fatura
+    ///   dönemi kesti ve kullanıcı o dönemin parasını ödedi. Bu, dönem
+    ///   yenilemesiyle aynı olay; iki havuzun plan kovası da yeni planın TAM
+    ///   değerine eşitleniyor. Eskiden burada da fark uygulanıyordu: ücretsiz
+    ///   dakikasını bitirmiş (bakiye 0) kullanıcı Pro alınca 3000 yerine
+    ///   3000 − 20 alıyordu, oysa ekrandaki mesaj tam plan sayısını vaat ediyor.
+    /// - `startsNewPeriod == false` (GERİ YÜKLEME, dönem ortası değişim): yeni
+    ///   bir dönem başlamadı; bakiye yeni plana eşitlenmiyor, iki plan
+    ///   arasındaki FARK kadar oynuyor. Bu dönem harcanan dakika yeni planda
+    ///   da harcanmış sayılıyor; yükseltme farkı ekliyor, iniş aynı farkı geri
+    ///   alıyor (sıfırın altına inmeden) — git-gel yaparak dakika kazanılamıyor.
+    ///
+    /// Ek kova (bilet dakikası) plandan bağımsız; iki yolda da ona dokunulmuyor.
     ///
     /// Sıra: bakiye → plan → çıpa → dönem. Bakiye plandan ÖNCE, çünkü plan
-    /// yazılıp bakiye yazılamasaydı tekrar deneme "plan zaten bu" deyip farkı
-    /// hiç vermezdi; depo arızasında kaybeden kullanıcı olmamalı. Dönem en
-    /// sonda: ondan önceki bir yazma düşerse dönem ilerlememeli.
+    /// yazılıp bakiye yazılamasaydı tekrar deneme "plan zaten bu" deyip
+    /// dakikayı hiç vermezdi; depo arızasında kaybeden kullanıcı olmamalı.
+    /// Dönem en sonda: ondan önceki bir yazma düşerse dönem ilerlememeli.
     ///
     /// - Parameter startsNewPeriod: `false` → dönem ve çıpa yerinde kalır.
     ///   "Geri yükle" bunu kullanıyor: geri yüklenen abonelik zaten sürüyordu,
@@ -855,14 +872,32 @@ public final class QuotaManager: @unchecked Sendable {
                 ))
             }
         }
+        // Plan aynıysa HİÇBİR ŞEY yapılmıyor — satın alma yolunda da. Aynı
+        // planı yeniden "satın almak" ya da geri yüklemek bedava dolum
+        // vermemeli; tam dolum yalnızca gerçek bir plan değişiminin hakkı.
         guard !changes.isEmpty else { return true }
 
+        guard startsNewPeriod else {
+            for change in changes {
+                let balance = max(0, planBalanceLocked(change.lane) + change.deltaSeconds)
+                guard storage.writeBalanceSeconds(balance, lane: change.lane) else { return false }
+                guard storage.writePlanMinutes(change.minutes, lane: change.lane) else { return false }
+            }
+            return true
+        }
+
+        // Yeni dönem: İKİ havuz da tam plan değerine — `renewIfNeededLocked`
+        // ile aynı kural. Planı değişmeyen havuz da dolduruluyor, çünkü dönem
+        // başı bugüne taşınıyor; doldurulmasaydı o havuzun bir sonraki dolumu
+        // eski yenileme gününden yeni yenileme gününe ertelenmiş olurdu ve
+        // kullanıcı ödediği dönemin dakikasını beklerdi. EŞİTLEME (artırma
+        // değil) olduğu için yarıda kalan bir yazmanın tekrarı zararsız.
+        for item in requested {
+            guard storage.writeBalanceSeconds(item.minutes * 60, lane: item.lane) else { return false }
+        }
         for change in changes {
-            let balance = max(0, planBalanceLocked(change.lane) + change.deltaSeconds)
-            guard storage.writeBalanceSeconds(balance, lane: change.lane) else { return false }
             guard storage.writePlanMinutes(change.minutes, lane: change.lane) else { return false }
         }
-        guard startsNewPeriod else { return true }
 
         // Dönem yeni planın başladığı güne taşınıyor: mağaza faturayı bu
         // tarihten kesiyor, kullanıcının gördüğü yenileme günü de bu olmalı.
@@ -982,26 +1017,57 @@ public final class QuotaManager: @unchecked Sendable {
     /// geriye almak ise işe yaramıyor — dönem başlangıcı YEREL yenilemede asla
     /// geri gitmiyor. Onu geri çekebilen tek şey sunucu senkronu (`apply`).
     private func renewIfNeededLocked(now: Date) {
-        guard let start = storage.readPeriodStart() else { return }
+        guard let stored = storage.readPeriodStart() else { return }
 
-        let anchor = periodAnchorLocked(fallback: start)
+        let anchor = periodAnchorLocked(fallback: stored)
         let current = Self.currentPeriodStart(anchor: anchor, now: now, calendar: calendar)
 
-        // YARIM KALMIŞ YAZMA: dönem başı çıpanın ızgarasında bir sınır değil.
+        // Dönem başı çıpanın ızgarasında bir sınır değilse iki ayrı sebep var:
         //
-        // Çıpa ile dönem başı her yazma yolunda (kurulum, `setPlan`, `apply`,
-        // bu yenileme) birlikte ve aynı ızgarada yazılıyor. İkisi ayrışmışsa
-        // ikinci Keychain yazması düşmüş demektir. Bunu "ay doldu" diye
-        // okumak iki havuzu tam plana doldururdu — `apply` sonrasında az önce
-        // yazılan sunucu bakiyesini silip bedava bir aylık dolum vermek. Bu
-        // yüzden bakiyeye DOKUNMADAN yalnız dönem başı onarılıyor.
-        let startOnGrid = Self.currentPeriodStart(anchor: anchor, now: start, calendar: calendar)
-        guard abs(startOnGrid.timeIntervalSince(start)) < 1 else {
-            storage.writePeriodStart(current)
-            return
+        // 1) SAAT DİLİMİ / TAKVİM KAYMASI. Ay sınırları cihazın takvimiyle
+        //    hesaplanıyor ve `date(byAdding: .month)` YEREL saati koruyor:
+        //    İstanbul takvimiyle yazılmış sınır, aynı çıpadan Londra
+        //    takvimiyle hesaplanan sınırdan bir saat (yaz saati) ya da bir
+        //    gün (ay sonu kırpması) uzakta kalıyor.
+        //    Değer aslında bir sınır; yalnızca okuyan ızgaraya göre biraz
+        //    kaymış. Bunu yarım yazma sayıp dolumsuz onarmak, o ay sınır
+        //    geçmişse kullanıcının bir aylık plan dakikasını yakmaktı.
+        //    Çözüm: okuyan ızgarada ona yakın sınıra OTURTUP normal yenileme
+        //    kuralını o değerle işletmek.
+        //
+        // 2) YARIM KALMIŞ YAZMA. Çıpa ile dönem başı her yazma yolunda
+        //    (kurulum, `setPlan`, `apply`, bu yenileme) birlikte yazılıyor.
+        //    Yeni çıpa yazılıp dönem başı yazılamamışsa eski değer yeni
+        //    ızgarayla ilgisiz bir yerde kalır. Bunu "ay doldu" diye okumak
+        //    `apply`ın az önce yazdığı sunucu bakiyesini silip bedava bir
+        //    aylık dolum vermek olurdu; bakiyeye DOKUNMADAN yalnız dönem başı
+        //    onarılıyor.
+        //
+        // İkisini ayıran, sınıra uzaklık (`gridShiftTolerance`). Takvim
+        // ŞU AN sabit UTC'ye geçirilmedi: bu, kurulu her cihazın ızgarasını
+        // bir kez kaydırır ve ay sonuna yakın çıpalarda kullanıcıya gösterilen
+        // yenileme gününü bir gün oynatırdı; oturtma iki durumu da çözüyor.
+        var start = stored
+        let startOnGrid = Self.currentPeriodStart(anchor: anchor, now: stored, calendar: calendar)
+        if abs(startOnGrid.timeIntervalSince(stored)) >= 1 {
+            guard let shifted = Self.nearbyBoundary(anchor: anchor, to: stored, calendar: calendar) else {
+                storage.writePeriodStart(current)
+                return
+            }
+            start = shifted
         }
 
-        guard current > start else { return }
+        guard current > start else {
+            // Sınır geçmedi; kaymış değer okuyan ızgaraya kalıcılaştırılıyor ki
+            // her okumada aynı yoldan geçilmesin. Oturtulan sınır `now`dan
+            // sonra olabilir (yazan ızgaranın sınırı okuyanınkinden önce
+            // düşmüşse): bu bilinçli — o dönemin dolumu yazan takvimle zaten
+            // yapıldı, ikincisi bir SONRAKİ sınırda gelmeli.
+            if start != stored {
+                storage.writePeriodStart(start)
+            }
+            return
+        }
 
         // Önce iki bakiye, sonra dönem. Ters sırada olsaydı bakiye yazımı
         // başarısız olduğunda dönem ilerler ve kullanıcı o ayı kaybederdi.
@@ -1012,6 +1078,33 @@ public final class QuotaManager: @unchecked Sendable {
         }
         // ÇIPA yazılmıyor: sınırlar hep ilk tarihten hesaplanmalı (bkz. `periodIndex`).
         storage.writePeriodStart(current)
+    }
+
+    /// Kaymış bir dönem başının hâlâ "bir sınır" sayıldığı en büyük uzaklık.
+    ///
+    /// Aynı çıpadan iki farklı saat dilimindeki takvimle hesaplanan sınırlar
+    /// arasındaki fark: yaz saati farkı (birkaç saat) + ay sonu kırpmasının
+    /// farklı güne düşmesi (en aşırı dilim çiftinde iki gün). Üç gün bunu
+    /// kapsıyor. Daha büyük olsaydı yarım kalmış bir yazma (eski ızgaranın
+    /// rastgele bir günü) yanlışlıkla kayma sanılıp dolum tetikleyebilirdi.
+    static let gridShiftTolerance: TimeInterval = 3 * 24 * 60 * 60
+
+    /// `start`a `gridShiftTolerance` içinde kalan, okuyan takvimin
+    /// ızgarasındaki en yakın sınır; yoksa `nil` (yarım kalmış yazma).
+    ///
+    /// Çıpanın kendisi (0. sınır) her takvimde AYNI an; ondan önceki bir
+    /// dönem başı saat dilimi kayması olamaz, ancak yarım yazma olabilir.
+    static func nearbyBoundary(anchor: Date, to start: Date, calendar: Calendar) -> Date? {
+        guard start >= anchor else { return nil }
+        var candidates: [Date] = [currentPeriodStart(anchor: anchor, now: start, calendar: calendar)]
+        if let next = nextPeriodStart(anchor: anchor, now: start, calendar: calendar) {
+            candidates.append(next)
+        }
+        let nearest = candidates.min { lhs, rhs in
+            abs(lhs.timeIntervalSince(start)) < abs(rhs.timeIntervalSince(start))
+        }
+        guard let nearest, abs(nearest.timeIntervalSince(start)) <= gridShiftTolerance else { return nil }
+        return nearest
     }
 
     /// `anchor`dan `now`a kadar TAMAMLANMIŞ ay sayısı.

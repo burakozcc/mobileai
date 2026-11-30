@@ -168,6 +168,54 @@ struct ArayuzMeetingSectionTests {
     }
 }
 
+// MARK: - Hatırlatma sayacı
+
+@Suite("Arayüz: hatırlatma sayacı kendi penceresini söylüyor")
+struct ArayuzReminderCounterTests {
+
+    @Test("72 saatlik ufuk '3 gün' olarak söyleniyor")
+    func seventyTwoHoursReadsAsThreeDays() {
+        // Eski başlık yalnız "2 hatırlatma" diyordu; altında 12 saatlik liste
+        // "toplantı görünmüyor" yazınca ikisi çelişiyordu.
+        #expect(MeetingReminderCounter.make(count: 2, horizonHours: 72) == .days(3, count: 2))
+    }
+
+    @Test("Hatırlatma yoksa sayaç çizilmiyor")
+    func zeroCountHidesCounter() {
+        #expect(MeetingReminderCounter.make(count: 0, horizonHours: 72) == nil)
+    }
+
+    @Test("Tam güne bölünmeyen ya da kısa ufuk saat olarak söyleniyor")
+    func oddHorizonFallsBackToHours() {
+        #expect(MeetingReminderCounter.make(count: 4, horizonHours: 60) == .hours(60, count: 4))
+        // "1 gün" yerine "24 saat": tekil/çoğul uyumsuz kalıp çıkmasın.
+        #expect(MeetingReminderCounter.make(count: 1, horizonHours: 24) == .hours(24, count: 1))
+    }
+
+    @Test("Varsayılan ufuk planlayıcının sabitinden okunuyor")
+    func defaultHorizonFollowsNotificationManager() {
+        // Metne gömülü bir "3 gün", ufuk değişince yine yanlış pencereyi
+        // söylerdi; varsayılan argüman sabiti izlemeli.
+        let viaDefault = MeetingReminderCounter.make(count: 5)
+        let viaConstant = MeetingReminderCounter.make(
+            count: 5,
+            horizonHours: NotificationManager.reminderHorizonHours
+        )
+        #expect(viaDefault == viaConstant)
+        // Bugünkü sabit (72 saat) ile beklenen değer:
+        #expect(viaDefault == .days(3, count: 5))
+    }
+
+    @Test("Metinde gün ve sayı yer değiştirmiyor")
+    func textKeepsArgumentOrder() {
+        // Farklı iki sayı: argümanlar karışsaydı "5 gün içinde 3 hatırlatma"
+        // çıkardı.
+        let text = MeetingReminderCounter.days(3, count: 5).text
+        #expect(text == String(localized: "\(3) gün içinde \(5) hatırlatma"))
+        #expect(text != String(localized: "\(5) gün içinde \(3) hatırlatma"))
+    }
+}
+
 // MARK: - Bulut erişimi
 
 @MainActor

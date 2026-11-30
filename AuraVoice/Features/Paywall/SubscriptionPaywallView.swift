@@ -75,6 +75,11 @@ public final class PaywallViewModel {
     /// döneme dokunmuyor. Eskiden her çağrı iki havuzu tam plana dolduruyordu
     /// ve dakikası biten abone "geri yükle"ye basarak sınırsız dolum alırdı.
     ///
+    /// Plan DEĞİŞTİĞİNDE satın alma (`startsNewPeriod` varsayılanı) yeni
+    /// dönemi başlatıp iki havuzu yeni planın TAM değerine eşitliyor — mesajın
+    /// vaat ettiği sayı bu. Geri yükleme dönem başlatmıyor; orada yalnız iki
+    /// planın farkı uygulanıyor.
+    ///
     /// Bilinen eksik: abonelik bittiğinde planı ücretsize indiren yol yok.
     /// Bugünkü yerel sağlayıcı `activePlanID` için HER ZAMAN ücretsiz planı
     /// döndürüyor; o sinyale bakıp plan indirmek, sunucu senkronunun yazdığı

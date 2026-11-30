@@ -337,18 +337,28 @@ public final class RecordingSessionModel {
     ///
     /// Not yoksa dosyayı hiçbir şey referans etmiyor ve `stopRecording` aktif
     /// kayıt işaretini çoktan kaldırdı: bir sonraki açılışta yetim temizliği
-    /// onu silerdi. Dosyayı yeniden "aktif" işaretlemek onu hem temizlikten
-    /// koruyor hem de açılış kurtarmasının ona `.failed` bir not yazmasını
-    /// sağlıyor — çökmüş bir kaydın izlediği yolun aynısı.
+    /// onu silerdi. Dosya "notu yazılamadı" diye işaretleniyor; bu işaret onu
+    /// temizlikten koruyor ve açılış kurtarmasının ona `.failed` bir not
+    /// yazmasını sağlıyor.
+    ///
+    /// Eskiden dosya yeniden "aktif kayıt" işaretleniyordu ve açılış onu
+    /// ÇÖKMÜŞ kayıt sanıyordu: "uygulama kayıt sürerken kapandı" gerekçesi,
+    /// zorla cihaz içi mod ve hızlı not şablonu. Kayıt kesilmemişti; bulut
+    /// modunda ses işlemeye gitmiş olabilirdi ve Zero-Cloud rozeti yalan
+    /// olurdu. Yeni işaret notun modunu ve şablonunu taşıyor.
     private func saveNote(_ note: NoteSummary) async {
         do {
             _ = try await repository.insert(note)
             isNoteSaved = true
+            // Önceki deneme işaret bırakmışsa artık gereksiz; kalsaydı dosya
+            // gereğinden uzun "korunan" sayılırdı. (Kalsa da zararsız: açılış
+            // dosyanın bir notu olduğunu görüp işareti kendisi temizliyor.)
+            if let fileName = note.audioFileName {
+                AudioRecorderService.forgetUnsavedRecording(named: fileName)
+            }
         } catch {
-            guard !isNoteSaved, let fileName = note.audioFileName else { return }
-            AudioRecorderService.markActive(
-                AudioRecorderService.recordingsDirectoryURL.appendingPathComponent(fileName)
-            )
+            guard !isNoteSaved, let info = UnsavedRecordingNote(note: note) else { return }
+            AudioRecorderService.markUnsavedRecording(info)
         }
     }
 

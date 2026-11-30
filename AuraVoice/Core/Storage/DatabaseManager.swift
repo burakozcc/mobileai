@@ -297,15 +297,71 @@ public actor DatabaseManager: NoteRepository {
     // diğerinin işaretini eziyordu — sahte kırmızı CI.
     private var recordingsDirectoryOverride: URL?
     private var activeRecordingOverride: (@Sendable () -> String?)?
+    private var unsavedRecordingOverride: (@Sendable (String) -> UnsavedRecordingNote?)?
 
-    /// YALNIZ TESTLER: ses dizinini ve aktif kayıt işaretini bu örnek için
-    /// sabitler. Üretim kodu çağırmaz.
+    /// YALNIZ TESTLER: ses dizinini, aktif kayıt işaretini ve "notu
+    /// yazılamamış kayıt" kayıtlarını bu örnek için sabitler. Üretim kodu
+    /// çağırmaz.
+    ///
+    /// `unsavedRecording` varsayılanı "kayıt yok": yalıtılmış bir test App
+    /// Group'taki ORTAK kayıtları okumamalı, yoksa paralel koşan bir kayıt
+    /// testinin bıraktığı kayıt bu testin bağladığı notun modunu değiştirirdi.
     func useIsolatedEnvironment(
         recordingsDirectory: URL,
-        activeRecording: @escaping @Sendable () -> String? = { nil }
+        activeRecording: @escaping @Sendable () -> String? = { nil },
+        unsavedRecording: @escaping @Sendable (String) -> UnsavedRecordingNote? = { _ in nil }
     ) {
         recordingsDirectoryOverride = recordingsDirectory
         activeRecordingOverride = activeRecording
+        unsavedRecordingOverride = unsavedRecording
+    }
+
+    /// YALNIZ TESTLER: bundan sonraki her `save` başarısız sayılır.
+    ///
+    /// SwiftData'da bir kaydı gerçekten düşürmek (dolu disk, bozuk store)
+    /// testte kurulamıyor; ama asıl sınanması gereken `save`in kendisi değil,
+    /// başarısızlıktan SONRA bağlamda ne kaldığı. Hata `save`in tam yerinde
+    /// üretildiği için geri alma yolu üretimdekiyle aynı.
+    private var simulatesSaveFailure = false
+
+    func simulateSaveFailures(_ enabled: Bool) {
+        simulatesSaveFailure = enabled
+    }
+
+    /// `simulateSaveFailures` ile üretilen hata.
+    struct SimulatedSaveFailure: Error {}
+
+    /// Bekleyen değişiklikleri yazar; yazamazsa HEPSİNİ geri alır ve hatayı
+    /// yeniden fırlatır.
+    ///
+    /// Geri alma şart: aktörün `ModelContext`i uzun ömürlü ve bütün yazmalar
+    /// onu paylaşıyor. Başarısız bir `save` değişikliği bağlamda bırakıyordu;
+    /// sonraki okumalar onu "kaydedilmiş" gibi döndürüyor (not detayı, hata
+    /// sonrası `reload` ile İŞARETLİ hâli geri getiriyordu) ve sonraki ilgisiz
+    /// herhangi bir başarılı `save` onu kullanıcının haberi olmadan diske
+    /// yazıyordu — kullanıcıya "kaydedilemedi" dedikten sonra.
+    private func commit() throws {
+        do {
+            if simulatesSaveFailure { throw SimulatedSaveFailure() }
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            throw error
+        }
+    }
+
+    /// Bu dosya için "notu yazılamadı" kaydı (bkz. `UnsavedRecordingNote`).
+    private func unsavedRecordingInfo(for fileName: String) -> UnsavedRecordingNote? {
+        let info: UnsavedRecordingNote?
+        if let unsavedRecordingOverride {
+            info = unsavedRecordingOverride(fileName)
+        } else {
+            info = AudioRecorderService.unsavedRecordingNote(named: fileName)
+        }
+        // Kayıt başka bir dosyanınsa yok say: modu yanlış nota taşımaktansa
+        // çökmüş kayıt varsayımına (cihaz içi) düşmek güvenli.
+        guard let info, info.fileName == fileName else { return nil }
+        return info
     }
 
     private var recordingsDirectoryInUse: URL {
@@ -451,7 +507,10 @@ public actor DatabaseManager: NoteRepository {
         } else {
             modelContext.insert(NoteEntity(summary: note))
         }
-        try modelContext.save()
+        // Başarısızlıkta geri alınıyor (bkz. `commit`): yoksa yazılamamış not
+        // bağlamda kalır, `all()` onu listeler ve sonraki bir yazma onu
+        // sessizce kalıcılaştırırdı.
+        try commit()
         return try all()
     }
 
@@ -464,7 +523,9 @@ public actor DatabaseManager: NoteRepository {
         let updated = transform(entity.summaryMarkdown)
         if updated != entity.summaryMarkdown {
             entity.summaryMarkdown = updated
-            try modelContext.save()
+            // Not detayı hata alınca işareti geri alıp depodan yeniden okuyor;
+            // geri alma olmasaydı aynı bağlamdan İŞARETLİ hâli okurdu.
+            try commit()
         }
         return entity.summary
     }
@@ -478,15 +539,12 @@ public actor DatabaseManager: NoteRepository {
             // ÖNCE veritabanı, SONRA dosya. Eskiden sıra tersti: `save` hata
             // verirse not duruyor ama sesi gitmiş oluyordu — `.failed` bir not
             // için bu, yeniden işlemenin tek girdisinin kaybı demek.
-            do {
-                try modelContext.save()
-            } catch {
-                // Bekleyen silme bağlamda kalırsa bir sonraki başarılı `save`
-                // onu sessizce uygular; kullanıcıya "silinemedi" dedikten
-                // sonra notun kendiliğinden kaybolması daha kötü.
-                modelContext.rollback()
-                throw error
-            }
+            //
+            // `commit` hata verirse bekleyen silmeyi geri alıyor: bağlamda
+            // kalsaydı bir sonraki başarılı `save` onu sessizce uygulardı;
+            // kullanıcıya "silinemedi" dedikten sonra notun kendiliğinden
+            // kaybolması daha kötü.
+            try commit()
 
             // Ses dosyası da gitmeli; aksi halde sandbox sessizce şişer.
             // Silinemezse sorun değil: artık hiçbir not onu göstermiyor ve
@@ -504,7 +562,9 @@ public actor DatabaseManager: NoteRepository {
             modelContext.delete(old)
         }
         entity.segments = segments.map { TranscriptSegmentEntity(segment: $0, note: entity) }
-        try modelContext.save()
+        // Yarım bir değişim (eski bölümler silinmiş, yenileri yazılmamış)
+        // bağlamda kalırsa sonraki bir yazma notu bölümsüz bırakabilirdi.
+        try commit()
     }
 
     // MARK: Bakım
@@ -555,6 +615,11 @@ public actor DatabaseManager: NoteRepository {
             freed += Int64(size)
         }
 
+        // BİLEREK `commit` değil, geri almasız `save`: dosyalar bu noktada
+        // diskten çoktan silindi. Geri almak notlara var olmayan dosyaların
+        // adlarını geri yazar ve "sesi var mı" sorusunu yalan yapardı. Bekleyen
+        // `nil` atamaları gerçeği anlatıyor; bir sonraki başarılı yazmayla
+        // diske inmeleri doğru sonuç.
         if removed > 0 { try modelContext.save() }
         return (removed, freed)
     }
@@ -652,6 +717,11 @@ public actor DatabaseManager: NoteRepository {
     /// Sebep metni bunu açıkça söylüyor; okunamasa bile kayıt listede durur
     /// ve kararı kullanıcı verir.
     ///
+    /// İkinci bir kaynak da aynı yoldan geliyor: kaydı düzgün bitmiş ama notu
+    /// veritabanına yazılamamış dosya. Onu ayıran şey kayıt ekranının bıraktığı
+    /// `UnsavedRecordingNote`; varsa mod, şablon ve başlık oradan alınıyor ve
+    /// gerekçe nötr. Yoksa (gerçekten çökmüş kayıt) cihaz içi varsayılıyor.
+    ///
     /// - Parameters:
     ///   - fileName: Kayıt tarafının yarım kaldığını bildirdiği dosya
     ///     (`AudioRecorderService.recoverInterruptedRecordings()`). Canlı kaydı
@@ -696,29 +766,66 @@ public actor DatabaseManager: NoteRepository {
         // Çok kısa dosya nota değmez; referanssız kaldığı için temizlik alır.
         guard seconds >= Self.minimumAdoptableSeconds else { return .nothingToAdopt }
 
-        let createdAt = values?.creationDate ?? now
-        let stamp = createdAt.formatted(date: .abbreviated, time: .shortened)
-
-        let note = NoteSummary(
-            title: String(localized: "Yarım kalan kayıt · \(stamp)"),
-            createdAt: createdAt,
-            durationSeconds: seconds,
-            // Mod ve şablon bilinmiyor (ikisi de kayıt ekranında yaşıyordu).
-            // Cihaz içi varsayılıyor: ses o ana kadar cihazdan çıkmadı ve
-            // kullanıcıya sormadan buluta gönderecek bir varsayılan olamaz.
-            mode: .offlineZeroCloud,
-            template: .quickNotes,
-            summaryMarkdown: "",
-            rawTranscript: "",
-            audioFileName: fileName,
-            sourceTrigger: .manual,
-            processingState: .failed,
-            failureReason: String(localized: "Kayıt yarıda kesildi: uygulama kayıt sürerken kapandı. Ses dosyası duruyor; yeniden işlemeyi deneyebilirsin, ama dosya düzgün kapanmadığı için okunamayabilir.")
-        )
+        let note: NoteSummary
+        if let unsaved = unsavedRecordingInfo(for: fileName) {
+            // Kayıt KESİLMEDİ: kullanıcı durdurdu, dosya düzgün kapandı; düşen
+            // yalnızca notun veritabanına yazılmasıydı. Eskiden bu dosya da
+            // "aktif kayıt" diye yeniden işaretleniyor ve çökmüş kayıt gibi
+            // bağlanıyordu: "uygulama kayıt sürerken kapandı" diyen yanlış bir
+            // gerekçe ve zorla cihaz içi mod. Bulut modunda ses işlemeye çoktan
+            // gönderilmiş olabileceği için Zero-Cloud rozeti yalan olurdu; mod
+            // ve şablon bu yüzden kayıt ekranının bıraktığı kayıttan geliyor.
+            let title = unsaved.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            note = NoteSummary(
+                title: title.isEmpty ? Self.interruptedTitle(for: unsaved.createdAt) : unsaved.title,
+                createdAt: unsaved.createdAt,
+                durationSeconds: seconds,
+                mode: unsaved.mode,
+                template: unsaved.template,
+                summaryMarkdown: "",
+                rawTranscript: "",
+                audioFileName: fileName,
+                sourceTrigger: unsaved.sourceTrigger,
+                processingState: .failed,
+                failureReason: Self.unsavedNoteReason
+            )
+        } else {
+            let createdAt = values?.creationDate ?? now
+            note = NoteSummary(
+                title: Self.interruptedTitle(for: createdAt),
+                createdAt: createdAt,
+                durationSeconds: seconds,
+                // Mod ve şablon bilinmiyor (ikisi de kayıt ekranında yaşıyordu).
+                // Cihaz içi varsayılıyor: ses o ana kadar cihazdan çıkmadı ve
+                // kullanıcıya sormadan buluta gönderecek bir varsayılan olamaz.
+                mode: .offlineZeroCloud,
+                template: .quickNotes,
+                summaryMarkdown: "",
+                rawTranscript: "",
+                audioFileName: fileName,
+                sourceTrigger: .manual,
+                processingState: .failed,
+                failureReason: String(localized: "Kayıt yarıda kesildi: uygulama kayıt sürerken kapandı. Ses dosyası duruyor; yeniden işlemeyi deneyebilirsin, ama dosya düzgün kapanmadığı için okunamayabilir.")
+            )
+        }
 
         modelContext.insert(NoteEntity(summary: note))
-        try modelContext.save()
+        // Yazılamazsa bekleyen ekleme geri alınıyor: işaret açılışta korunuyor
+        // ve bir sonraki açılış yeniden deneyecek; bağlamda kalan ekleme sonraki
+        // bir yazmayla diske inseydi aynı dosyaya ikinci bir not doğabilirdi.
+        try commit()
         return .adopted(note)
+    }
+
+    /// Notu yazılamamış (ama kaydı düzgün bitmiş) dosyanın bağlandığı notun
+    /// gerekçesi. Nötr: kayıt kesilmedi, dosya sağlam; yalnızca not eksikti.
+    static var unsavedNoteReason: String {
+        String(localized: "Kaydın notu yazılamamıştı. Ses dosyası duruyor; yeniden işlemeyi deneyebilirsin.")
+    }
+
+    private static func interruptedTitle(for date: Date) -> String {
+        let stamp = date.formatted(date: .abbreviated, time: .shortened)
+        return String(localized: "Yarım kalan kayıt · \(stamp)")
     }
 
     /// Dosya boyutundan kestirilen kayıt süresi.
@@ -754,7 +861,9 @@ public actor DatabaseManager: NoteRepository {
             note.processingStateRaw = NoteProcessingState.failed.rawValue
             note.failureReason = reason
         }
-        try modelContext.save()
+        // Yarım kalan durum değişikliği bağlamda kalmasın: açılışta bu
+        // çağrının hemen ardından başka yazmalar geliyor.
+        try commit()
         return stuck.count
     }
 

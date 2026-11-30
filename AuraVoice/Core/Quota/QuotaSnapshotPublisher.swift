@@ -73,12 +73,11 @@ public enum QuotaSnapshotPublisher {
         if visibleUnchanged {
             // Değerler aynı ama doğrulama damgası eskiyse yeniden yazılıyor:
             // aksi halde değişmeyen bakiye, saatler sonra widget'ta "bayat"
-            // görünürdü. Widget zaten bayat gösteriyorsa yenileniyor ki gösterge
-            // kalksın; değilse yalnız yazılıyor (yenileme bütçesi korunur).
+            // görünürdü. Yenileme kararı `shouldReloadForConfirmation`da.
             let confirmed = existing?.confirmedAt
             if confirmed == nil || now.timeIntervalSince(confirmed!) > 60 * 60 {
                 snapshot.write()
-                if existing?.isStale(at: now) == true {
+                if shouldReloadForConfirmation(existing: existing, now: now) {
                     WidgetCenter.shared.reloadAllTimelines()
                     return true
                 }
@@ -98,5 +97,32 @@ public enum QuotaSnapshotPublisher {
 
         WidgetCenter.shared.reloadAllTimelines()
         return true
+    }
+
+    /// Bayatlık sınırına bu kadar kala yapılan doğrulama widget'ı yeniler.
+    ///
+    /// Widget kendi zaman çizelgesini saatlik istiyor (`QuotaProvider`) ve
+    /// yayıncı damgayı en sık saatte bir tazeliyor; iki saatlik pay, sınırdan
+    /// önce en az bir fırsatın kaçmamasını sağlıyor. Daha uzak sınırlar için
+    /// widget'ın kendi saatlik yenilemesi yeni damgayı zaten okuyor; orada
+    /// `reloadAllTimelines` harcamak bütçeyi boşa tüketirdi.
+    static let confirmationReloadMargin: TimeInterval = 2 * 60 * 60
+
+    /// Görünür değerler DEĞİŞMEDEN doğrulama damgası tazelendiğinde widget
+    /// zaman çizelgeleri yeniden yüklenmeli mi.
+    ///
+    /// Yalnız "yayındaki anlık görüntü şu an bayat mı" diye bakmak yetmiyor:
+    /// widget, eski anlık görüntüden kurduğu çizelgeye eski `staleAt` anına
+    /// bir giriş koymuş olabilir (`displayBoundaries`). O an geldiğinde iOS
+    /// çizelgeyi yeniden istemeden o girişi çiziyor ve uygulama az önce
+    /// doğrulamış olsa bile "Güncel değil" görünüyor. Bu yüzden sınır YAKINSA
+    /// (ya da geçmişse) da yenileniyor.
+    ///
+    /// Doğrulama anı bilinmeyen (eski biçim) anlık görüntüde widget bayatlık
+    /// iddiasında bulunmuyor ve çizelgede bayatlık girişi yok; yenilemeye
+    /// gerek yok.
+    static func shouldReloadForConfirmation(existing: SharedQuotaSnapshot?, now: Date) -> Bool {
+        guard let staleAt = existing?.staleAt else { return false }
+        return staleAt <= now.addingTimeInterval(confirmationReloadMargin)
     }
 }

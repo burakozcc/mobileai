@@ -128,7 +128,11 @@ struct SozlesmeYenidenDenemeTests {
         #expect(yetkisiz.auraHatasi == .cloudAuthenticationFailed(provider: "Groq"))
         #expect(yasak.auraHatasi == .cloudAuthenticationFailed(provider: "Groq"))
         #expect(kota.auraHatasi == .cloudQuotaExhausted)
-        #expect([yetkisiz.istekSayisi, yasak.istekSayisi, kota.istekSayisi] == [1, 1, 1])
+        // Üç ayrı iddia: dizi karşılaştırması `#expect` içinde derleyiciye
+        // belirsiz geliyordu (CI: "ambiguous use of operator '=='").
+        #expect(yetkisiz.istekSayisi == 1)
+        #expect(yasak.istekSayisi == 1)
+        #expect(kota.istekSayisi == 1)
     }
 
     @Test("Geçici hatadan sonra gelen başarı döndürülüyor")

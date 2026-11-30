@@ -394,10 +394,12 @@ public struct DashboardView: View {
             // Sayaç bir BİLGİ, eylem değil. Eskiden boş kapanışlı bir düğme
             // olarak çiziliyordu: dokunulabilen, VoiceOver'da "düğme" diye
             // okunan ama hiçbir şey yapmayan bir kontrol.
+            // Sayaç 72 saatlik planı sayıyor, liste 12 saati gösteriyor; metin
+            // bu yüzden kendi penceresini söylüyor (bkz. MeetingReminderCounter).
             AuraSectionTitle(
                 String(localized: "Yaklaşan Toplantılar"),
-                trailingText: viewModel.scheduledReminderCount > 0
-                    ? String(localized: "\(viewModel.scheduledReminderCount) hatırlatma") : nil
+                trailingText: MeetingReminderCounter
+                    .make(count: viewModel.scheduledReminderCount)?.text
             )
 
             switch viewModel.meetingSectionState {

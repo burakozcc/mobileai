@@ -112,6 +112,54 @@ public enum MeetingSectionState: Sendable, Equatable {
     }
 }
 
+/// "Yaklaşan Toplantılar" başlığının yanındaki hatırlatma sayacı.
+///
+/// Sayaç bekleyen TÜM toplantı hatırlatmalarını sayıyor; bunlar
+/// `NotificationManager.reminderHorizonHours` (72 saat) ileriye planlanıyor.
+/// Altındaki liste ise yalnız yakın pencereyi (12 saat) gösteriyor. Eskiden
+/// metin yalnız "2 hatırlatma" diyordu: başlık iki hatırlatma derken hemen
+/// altında "Önümüzdeki 12 saatte toplantı görünmüyor" yazabiliyordu ve ikisi
+/// birbirini yalanlıyor gibi okunuyordu. Sayacı 12 saate daraltmak bekleyen
+/// isteklerin tetik tarihlerini ayrıştırmayı gerektirirdi; sayacın kendi
+/// penceresini SÖYLEMESİ hem daha küçük hem de doğru: kullanıcı üç gün
+/// içinde gerçekten o kadar bildirim alacak.
+enum MeetingReminderCounter: Equatable {
+    /// Ufuk tam gün olarak ifade edilebiliyor ("3 gün içinde 2 hatırlatma").
+    case days(Int, count: Int)
+    /// Ufuk tam güne bölünmüyor ya da iki günden kısa; saat olarak söyleniyor.
+    case hours(Int, count: Int)
+
+    /// Sayaç metninin yapısı; hiç hatırlatma yoksa `nil` (başlık sağı boş).
+    ///
+    /// Ufuk varsayılan olarak planlayıcının KENDİ sabitinden okunuyor: metne
+    /// "3 gün" gömülseydi ufuk değiştiğinde sayaç yine yanlış pencereyi
+    /// söylerdi — düzeltilen hatanın aynısı.
+    static func make(
+        count: Int,
+        horizonHours: Int = NotificationManager.reminderHorizonHours
+    ) -> MeetingReminderCounter? {
+        guard count > 0, horizonHours > 0 else { return nil }
+        // Tek gün için "1 gün" yerine "24 saat": birçok dilde sayı-uyumsuz
+        // "1 days" biçimi çıkmasın diye gün yalnız iki ve üstünde kullanılıyor.
+        if horizonHours >= 48, horizonHours % 24 == 0 {
+            return .days(horizonHours / 24, count: count)
+        }
+        return .hours(horizonHours, count: count)
+    }
+
+    /// Ekranda görünen metin. Pencere ÖNCE, sayı SONRA: çevirilerde de aynı
+    /// sırada; sayıdan bağımsız kalıp ("Reminders, next 3 days: 1") tekil /
+    /// çoğul ayrımına muhtaç değil.
+    var text: String {
+        switch self {
+        case let .days(days, count):
+            return String(localized: "\(days) gün içinde \(count) hatırlatma")
+        case let .hours(hours, count):
+            return String(localized: "\(hours) saat içinde \(count) hatırlatma")
+        }
+    }
+}
+
 // MARK: - ViewModel
 
 @MainActor

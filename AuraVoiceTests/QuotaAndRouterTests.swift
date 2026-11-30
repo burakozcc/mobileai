@@ -117,13 +117,18 @@ struct QuotaManagerTests {
         #expect(abs(manager.getRemainingSeconds(.offline) - 60) < 0.001)
     }
 
-    @Test("Plan yükseltmesi her havuza iki planın farkını ekler")
+    @Test("Dönem ortası plan yükseltmesi her havuza iki planın farkını ekler")
     func setPlanAddsDifferenceToBothLanes() {
         // Plan yazılmamış depo ücretsiz plan sayılıyor (20 / 10 dk). Bakiye
         // yeni plana EŞİTLENMİYOR, fark kadar artıyor: eşitlenseydi "geri
         // yükle"ye her basış tam dolum demekti.
+        //
+        // GÜNCELLENDİ: `startsNewPeriod: false` açıkça geçiliyor. Fark kuralı
+        // artık yalnız dönem BAŞLATMAYAN değişimde (geri yükleme) geçerli;
+        // varsayılan satın alma yolu yeni dönem başlattığı için tam plan
+        // veriyor (`KotaPlanChangeTests.purchaseAfterFreeMinutesGivesFullPlan`).
         let manager = makeManager(seconds: 5)
-        #expect(manager.setPlan(offlineMinutes: 3_000, onlineMinutes: 600))
+        #expect(manager.setPlan(offlineMinutes: 3_000, onlineMinutes: 600, startsNewPeriod: false))
         // 5 + (3000 − 20) × 60 ve 5 + (600 − 10) × 60
         #expect(abs(manager.getRemainingSeconds(.offline) - 178_805) < 0.001)
         #expect(abs(manager.getRemainingSeconds(.online) - 35_405) < 0.001)

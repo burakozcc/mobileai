@@ -355,10 +355,248 @@ struct DepolamaSummaryUpdateTests {
     }
 }
 
+// MARK: - Başarısız yazmanın geri alınması
+
+@Suite("Depolama: başarısız yazma bağlamda kalmıyor")
+struct DepolamaRollbackTests {
+
+    private let twoTasks = "**Aksiyonlar**\n- [ ] A\n- [ ] B"
+
+    @Test("Yazılamayan görev işareti okunmuyor ve sonraki yazmayla diske inmiyor")
+    func failedSummaryUpdateIsRolledBack() async throws {
+        // Eskiden `save` hatası değişikliği aktörün bağlamında bırakıyordu:
+        // detay ekranı hatadan sonra yeniden okuyunca İŞARETLİ hâli görüyor,
+        // sonraki ilgisiz bir yazma da onu sessizce kalıcılaştırıyordu.
+        let (manager, directory) = try await makeDepolamaManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let note = makeDepolamaNote(summary: twoTasks)
+        _ = try await manager.insert(note)
+
+        await manager.simulateSaveFailures(true)
+        await #expect(throws: DatabaseManager.SimulatedSaveFailure.self) {
+            try await manager.updateSummaryMarkdown(id: note.id) {
+                SummaryDocument.toggleTask(withText: "A", in: $0)
+            }
+        }
+        await manager.simulateSaveFailures(false)
+
+        // Hatadan hemen sonra okunan değer ESKİ değer.
+        #expect(try await manager.note(id: note.id)?.summaryMarkdown == "**Aksiyonlar**\n- [ ] A\n- [ ] B")
+
+        // İlgisiz başarılı bir yazma bekleyen işareti diske indirmiyor.
+        _ = try await manager.insert(makeDepolamaNote(title: "Başka"))
+        #expect(try await manager.note(id: note.id)?.summaryMarkdown == "**Aksiyonlar**\n- [ ] A\n- [ ] B")
+    }
+
+    @Test("Yazılamayan yeni not listede görünmüyor ve sonradan dirilmiyor")
+    func failedInsertIsRolledBack() async throws {
+        let (manager, directory) = try await makeDepolamaManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let lost = makeDepolamaNote(title: "Yazılamadı")
+
+        await manager.simulateSaveFailures(true)
+        await #expect(throws: DatabaseManager.SimulatedSaveFailure.self) {
+            try await manager.insert(lost)
+        }
+        await manager.simulateSaveFailures(false)
+
+        #expect(try await manager.count() == 0)
+        #expect(try await manager.note(id: lost.id) == nil)
+
+        _ = try await manager.insert(makeDepolamaNote(title: "Sonraki"))
+        #expect(try await manager.count() == 1)
+        #expect(try await manager.note(id: lost.id) == nil)
+    }
+
+    @Test("Var olan notun yazılamayan güncellemesi eski hâline dönüyor")
+    func failedUpsertRestoresStoredValues() async throws {
+        let (manager, directory) = try await makeDepolamaManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var note = makeDepolamaNote(title: "Eski başlık", state: .processing)
+        _ = try await manager.insert(note)
+
+        note.title = "Yeni başlık"
+        note.processingState = .ready
+        await manager.simulateSaveFailures(true)
+        await #expect(throws: DatabaseManager.SimulatedSaveFailure.self) {
+            try await manager.insert(note)
+        }
+        await manager.simulateSaveFailures(false)
+
+        let stored = try await manager.note(id: note.id)
+        #expect(stored?.title == "Eski başlık")
+        #expect(stored?.processingState == .processing)
+    }
+
+    @Test("Silinemeyen not yerinde kalıyor ve sonraki yazmayla silinmiyor")
+    func failedDeleteIsRolledBack() async throws {
+        let (manager, directory) = try await makeDepolamaManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try writeDepolamaFile("rec_kalan.wav", in: directory)
+        let note = makeDepolamaNote(audioFileName: "rec_kalan.wav")
+        _ = try await manager.insert(note)
+
+        await manager.simulateSaveFailures(true)
+        await #expect(throws: DatabaseManager.SimulatedSaveFailure.self) {
+            try await manager.delete(id: note.id)
+        }
+        await manager.simulateSaveFailures(false)
+
+        _ = try await manager.insert(makeDepolamaNote(title: "Sonraki"))
+        #expect(try await manager.note(id: note.id) != nil)
+        // Veritabanı yazılamadıysa ses de silinmemeli.
+        #expect(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    @MainActor
+    @Test("Detay ekranı yazılamayan işareti geri alıyor ve depo da eski değeri veriyor")
+    func detailToggleFailureShowsStoredValue() async throws {
+        let (manager, directory) = try await makeDepolamaManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let note = makeDepolamaNote(summary: "- [ ] A")
+        _ = try await manager.insert(note)
+
+        let viewModel = NoteDetailViewModel(
+            note: note,
+            repository: manager,
+            center: NoteReprocessingCenter()
+        )
+        await manager.simulateSaveFailures(true)
+        await viewModel.toggleTask("A")
+        await manager.simulateSaveFailures(false)
+
+        // Eskiden `reload` bağlamda bekleyen işaretli hâli ("- [x] A") geri
+        // getiriyordu; kullanıcı "kaydedilemedi" uyarısının yanında işaretli
+        // kutu görüyordu.
+        #expect(viewModel.note.summaryMarkdown == "- [ ] A")
+        #expect(viewModel.errorMessage != nil)
+        #expect(try await manager.note(id: note.id)?.summaryMarkdown == "- [ ] A")
+    }
+}
+
 // MARK: - Yarım kalan kayıt
 
 @Suite("Depolama: yarım kalan kayıt")
 struct DepolamaInterruptedRecordingTests {
+
+    @Test("Notu yazılamamış kayıt kendi mod, şablon ve nötr gerekçesiyle bağlanıyor")
+    func unsavedRecordingKeepsModeAndTemplate() async throws {
+        // Kayıt düzgün bitmişti, yalnızca not yazılamamıştı. Eskiden açılış
+        // bunu çökmüş kayıt sanıyordu: "uygulama kayıt sürerken kapandı" ve
+        // zorla cihaz içi mod — bulut kaydında yalan bir Zero-Cloud rozeti.
+        let createdAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let info = UnsavedRecordingNote(
+            fileName: "rec_notsuz.wav",
+            title: "Müşteri görüşmesi",
+            createdAt: createdAt,
+            mode: .onlineCloudFast,
+            template: .meetingNotes,
+            sourceTrigger: .calendar
+        )
+        let manager = DatabaseManager(modelContainer: try AuraModelContainer.inMemory())
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Depolama-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        await manager.useIsolatedEnvironment(
+            recordingsDirectory: directory,
+            unsavedRecording: { name in name == "rec_notsuz.wav" ? info : nil }
+        )
+        try writeDepolamaFile("rec_notsuz.wav", in: directory)
+
+        let outcome = try await manager.adoptInterruptedRecording(
+            fileName: "rec_notsuz.wav",
+            durationSeconds: 42,
+            allowEphemeralStore: true
+        )
+
+        guard case let .adopted(note) = outcome else {
+            Issue.record("Beklenen .adopted: \(outcome)")
+            return
+        }
+        #expect(note.mode == .onlineCloudFast)
+        #expect(note.template == .meetingNotes)
+        #expect(note.title == "Müşteri görüşmesi")
+        #expect(note.createdAt == createdAt)
+        #expect(note.sourceTrigger == .calendar)
+        #expect(note.durationSeconds == 42)
+        #expect(note.processingState == .failed)
+        #expect(note.audioFileName == "rec_notsuz.wav")
+        #expect(note.failureReason == DatabaseManager.unsavedNoteReason)
+        #expect(note.failureReason?.contains("sürerken kapandı") == false)
+
+        // Kalıcı: yeniden okunan not da aynı modda.
+        #expect(try await manager.note(id: note.id)?.mode == .onlineCloudFast)
+    }
+
+    @Test("Başka dosyanın kaydı yarım kalan kayda taşınmıyor")
+    func unsavedRecordingForOtherFileIsIgnored() async throws {
+        let info = UnsavedRecordingNote(
+            fileName: "rec_baska.wav",
+            title: "Bulut",
+            createdAt: Date(),
+            mode: .onlineCloudFast,
+            template: .meetingNotes,
+            sourceTrigger: .manual
+        )
+        let manager = DatabaseManager(modelContainer: try AuraModelContainer.inMemory())
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Depolama-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Bozuk bir arama her ada aynı kaydı döndürse bile ad tutmuyorsa
+        // çökmüş kayıt varsayımı (cihaz içi) sürmeli.
+        await manager.useIsolatedEnvironment(
+            recordingsDirectory: directory,
+            unsavedRecording: { _ in info }
+        )
+        try writeDepolamaFile("rec_coken.wav", in: directory)
+
+        let outcome = try await manager.adoptInterruptedRecording(
+            fileName: "rec_coken.wav",
+            durationSeconds: 30,
+            allowEphemeralStore: true
+        )
+
+        guard case let .adopted(note) = outcome else {
+            Issue.record("Beklenen .adopted: \(outcome)")
+            return
+        }
+        #expect(note.mode == .offlineZeroCloud)
+        #expect(note.template == .quickNotes)
+        #expect(note.failureReason != DatabaseManager.unsavedNoteReason)
+    }
+
+    @Test("Yazılamayan bağlama geri alınıyor; ikinci deneme tek not yazıyor")
+    func failedAdoptionIsRolledBack() async throws {
+        let (manager, directory) = try await makeDepolamaManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try writeDepolamaFile("rec_tekrar.wav", in: directory)
+
+        await manager.simulateSaveFailures(true)
+        await #expect(throws: DatabaseManager.SimulatedSaveFailure.self) {
+            try await manager.adoptInterruptedRecording(
+                fileName: "rec_tekrar.wav",
+                durationSeconds: 30,
+                allowEphemeralStore: true
+            )
+        }
+        await manager.simulateSaveFailures(false)
+        #expect(try await manager.count() == 0)
+
+        // Açılış işareti bıraktığı için bir sonraki deneme yine geliyor;
+        // bekleyen ekleme bağlamda kalsaydı burada "zaten bağlı" denirdi.
+        let outcome = try await manager.adoptInterruptedRecording(
+            fileName: "rec_tekrar.wav",
+            durationSeconds: 30,
+            allowEphemeralStore: true
+        )
+        guard case .adopted = outcome else {
+            Issue.record("Beklenen .adopted: \(outcome)")
+            return
+        }
+        #expect(try await manager.count() == 1)
+    }
 
     @Test("Yarım kalan dosya başarısız bir nota bağlanıyor")
     func adoptsFileAsFailedNote() async throws {

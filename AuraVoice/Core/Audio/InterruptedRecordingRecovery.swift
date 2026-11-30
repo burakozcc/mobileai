@@ -222,6 +222,59 @@ public struct InterruptedRecording: Sendable, Equatable {
     }
 }
 
+/// Kaydı düzgün bitmiş ama notu veritabanına YAZILAMAMIŞ bir dosyanın
+/// kimliği.
+///
+/// NEDEN AYRI BİR KAYIT: Eskiden böyle bir dosya "aktif kayıt" diye yeniden
+/// işaretleniyordu. Bu onu yetim temizliğinden koruyordu ama açılış onu
+/// çökmüş bir kayıttan ayıramıyordu: not "uygulama kayıt sürerken kapandı"
+/// gerekçesiyle, zorla cihaz içi mod ve hızlı not şablonuyla yazılıyordu.
+/// Oysa kayıt kesilmemişti ve bulut modunda ses işlemeye çoktan gitmiş
+/// olabilirdi; Zero-Cloud rozeti yalan olurdu. Bu kayıt modu ve şablonu
+/// açılışa taşıyor.
+///
+/// App Group defaults'ta JSON olarak duruyor, kayıt dizininde yan dosya
+/// olarak DEĞİL: yan dosya Recordings'te referanssız bir dosya olur ve yetim
+/// temizliği onu da silerdi.
+public struct UnsavedRecordingNote: Codable, Sendable, Equatable {
+    /// `Documents/Recordings` altındaki dosya adı.
+    public let fileName: String
+    public let title: String
+    public let createdAt: Date
+    public let mode: ProcessingMode
+    public let template: SummaryTemplate
+    public let sourceTrigger: RecordingTriggerSource
+
+    public init(
+        fileName: String,
+        title: String,
+        createdAt: Date,
+        mode: ProcessingMode,
+        template: SummaryTemplate,
+        sourceTrigger: RecordingTriggerSource
+    ) {
+        self.fileName = fileName
+        self.title = title
+        self.createdAt = createdAt
+        self.mode = mode
+        self.template = template
+        self.sourceTrigger = sourceTrigger
+    }
+
+    /// Yazılamayan nottan kurar; sesi olmayan not için kayda gerek yok.
+    public init?(note: NoteSummary) {
+        guard let fileName = note.audioFileName, !fileName.isEmpty else { return nil }
+        self.init(
+            fileName: fileName,
+            title: note.title,
+            createdAt: note.createdAt,
+            mode: note.mode,
+            template: note.template,
+            sourceTrigger: note.sourceTrigger
+        )
+    }
+}
+
 /// Bu süreçte ŞU AN yazılmakta olan dosyanın adı.
 ///
 /// App Group'taki "aktif kayıt" işareti süreçler arası kalıcı ve bu yüzden
@@ -308,6 +361,13 @@ extension AudioRecorderService {
            !names.contains(active) {
             names.append(active)
         }
+        // Notu yazılamamış kayıtlar da aynı listeye giriyor: yetim temizliği
+        // (`protectedRecordingNames`) onları buradan korunan sayıyor ve açılış
+        // kurtarması buradan buluyor. Ayrı bir hat açmak, iki tüketiciden
+        // birinin onu unutması demekti.
+        for unsaved in unsavedRecordingFileNames(defaults: defaults) where !names.contains(unsaved) {
+            names.append(unsaved)
+        }
         let live = liveRecording.current
         return names.filter { $0 != live }
     }
@@ -378,6 +438,10 @@ extension AudioRecorderService {
             defaults.removeObject(forKey: AuraSharedContract.activeRecordingKey)
         }
 
+        // Not yazıldı (ya da yazılacak bir şey kalmadı): mod/şablon kaydının
+        // da işi bitti. Kalsaydı dosya sonsuza kadar korunan sayılırdı.
+        forgetUnsavedRecording(named: fileName, defaults: defaults)
+
         guard var stashed = defaults.stringArray(forKey: interruptedRecordingsKey) else { return }
         stashed.removeAll { $0 == fileName }
         if stashed.isEmpty {
@@ -385,6 +449,82 @@ extension AudioRecorderService {
         } else {
             defaults.set(stashed, forKey: interruptedRecordingsKey)
         }
+    }
+
+    // MARK: Notu yazılamamış kayıt
+
+    /// "Notu yazılamadı" kayıtlarının anahtarı: dosya adı → kaydın JSON'u.
+    ///
+    /// Tek bir JSON dizisi DEĞİL, ada göre sözlük: bir kayıt çözülemezse
+    /// (örneğin gelecek bir sürümün yazdığı, bu sürümün tanımadığı bir mod)
+    /// dizinin tamamı düşer ve İÇİNDEKİ BÜTÜN dosyalar korumasız kalırdı.
+    /// Sözlükte adlar her zaman okunuyor; çözülemeyen yalnızca kendi
+    /// mod/şablon bilgisini kaybediyor.
+    nonisolated static let unsavedNotesKey = "aura.recording.unsavedNotes"
+
+    /// Kaydı biten ama notu yazılamayan dosyayı, modu ve şablonuyla birlikte
+    /// işaretler. Aynı dosya için önceki kayıt değiştirilir.
+    ///
+    /// Sınırlı: yazma hiç düzelmese bile liste büyümesin; en eskisi
+    /// (çözülemeyenler önce) düşer.
+    nonisolated static func markUnsavedRecording(
+        _ info: UnsavedRecordingNote,
+        defaults: UserDefaults = AuraSharedContract.sharedDefaults()
+    ) {
+        guard let data = try? JSONEncoder().encode(info) else { return }
+        var stored = unsavedRecordingStore(defaults: defaults)
+        stored[info.fileName] = data
+
+        if stored.count > interruptedRecordingsLimit {
+            let byAge = stored.keys.sorted { lhs, rhs in
+                let left = stored[lhs].flatMap { Self.decodeUnsaved($0) }?.createdAt ?? .distantPast
+                let right = stored[rhs].flatMap { Self.decodeUnsaved($0) }?.createdAt ?? .distantPast
+                return left < right
+            }
+            for name in byAge.prefix(stored.count - interruptedRecordingsLimit) where name != info.fileName {
+                stored[name] = nil
+            }
+        }
+        defaults.set(stored, forKey: unsavedNotesKey)
+    }
+
+    /// Bu dosya için bırakılmış kayıt (yoksa `nil` — dosya ya çökmüş bir
+    /// kayıttan kalmış ya da notu yazılmış).
+    public nonisolated static func unsavedRecordingNote(
+        named fileName: String,
+        defaults: UserDefaults = AuraSharedContract.sharedDefaults()
+    ) -> UnsavedRecordingNote? {
+        unsavedRecordingStore(defaults: defaults)[fileName].flatMap { Self.decodeUnsaved($0) }
+    }
+
+    /// Notu yazılamamış dosyaların adları — kayıtları çözülemese bile.
+    nonisolated static func unsavedRecordingFileNames(
+        defaults: UserDefaults = AuraSharedContract.sharedDefaults()
+    ) -> [String] {
+        unsavedRecordingStore(defaults: defaults).keys.sorted()
+    }
+
+    /// Dosyanın "notu yazılamadı" kaydını kaldırır (dosyaya ve öteki
+    /// işaretlere dokunmaz).
+    public nonisolated static func forgetUnsavedRecording(
+        named fileName: String,
+        defaults: UserDefaults = AuraSharedContract.sharedDefaults()
+    ) {
+        var stored = unsavedRecordingStore(defaults: defaults)
+        guard stored.removeValue(forKey: fileName) != nil else { return }
+        if stored.isEmpty {
+            defaults.removeObject(forKey: unsavedNotesKey)
+        } else {
+            defaults.set(stored, forKey: unsavedNotesKey)
+        }
+    }
+
+    private nonisolated static func unsavedRecordingStore(defaults: UserDefaults) -> [String: Data] {
+        (defaults.dictionary(forKey: unsavedNotesKey) as? [String: Data]) ?? [:]
+    }
+
+    private nonisolated static func decodeUnsaved(_ data: Data) -> UnsavedRecordingNote? {
+        try? JSONDecoder().decode(UnsavedRecordingNote.self, from: data)
     }
 
     private nonisolated static func fallbackSeconds(forFileAt url: URL) -> Double {

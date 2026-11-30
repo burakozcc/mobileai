@@ -286,4 +286,135 @@ struct KayitKurtarmaTests {
         #expect(AudioRecorderService.interruptedRecordingFileNames(defaults: defaults).isEmpty)
         #expect(!FileManager.default.fileExists(atPath: directory.appendingPathComponent(tiny).path))
     }
+
+    // MARK: Notu yazılamamış kayıt
+
+    @Test("Notu yazılamayan kayıt modu ve şablonuyla işaretleniyor, korunuyor ve bulunuyor")
+    func unsavedRecordingCarriesModeAndTemplate() throws {
+        // Eskiden bu dosya "aktif kayıt" diye yeniden işaretleniyor ve açılış
+        // onu çökmüş kayıt sanıp zorla cihaz içi moda çeviriyordu; bulut
+        // modundaki bir kayıt Zero-Cloud rozetiyle görünüyordu.
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let directory = try KayitWAV.temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        // Düzgün kapanmış dosya: başlık alanları doğru, 2 saniye ses.
+        let name = "rec_yazilamadi.wav"
+        let audio = [UInt8](repeating: 2, count: 2 * 32_000)
+        try Data(KayitWAV.header(riffSize: 36 + 64_000, dataSize: 64_000) + audio)
+            .write(to: directory.appendingPathComponent(name))
+
+        let createdAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let note = NoteSummary(
+            title: "Müşteri görüşmesi",
+            createdAt: createdAt,
+            durationSeconds: 2,
+            mode: .onlineCloudFast,
+            template: .meetingNotes,
+            summaryMarkdown: "",
+            rawTranscript: "",
+            audioFileName: name,
+            sourceTrigger: .calendar,
+            processingState: .processing
+        )
+        let info = try #require(UnsavedRecordingNote(note: note))
+        AudioRecorderService.markUnsavedRecording(info, defaults: defaults)
+
+        // Kayıt mod/şablon/başlığı olduğu gibi taşıyor.
+        let stored = AudioRecorderService.unsavedRecordingNote(named: name, defaults: defaults)
+        #expect(stored == UnsavedRecordingNote(
+            fileName: "rec_yazilamadi.wav",
+            title: "Müşteri görüşmesi",
+            createdAt: createdAt,
+            mode: .onlineCloudFast,
+            template: .meetingNotes,
+            sourceTrigger: .calendar
+        ))
+
+        // Aktif kayıt işaretine DOKUNULMADI (eski yol onu eziyordu).
+        #expect(defaults.string(forKey: AuraSharedContract.activeRecordingKey) == nil)
+        // Yetim temizliğinin okuduğu liste dosyayı içeriyor...
+        #expect(AudioRecorderService.interruptedRecordingFileNames(defaults: defaults) == [name])
+        // ...ve açılış kurtarması onu süresiyle buluyor.
+        let found = AudioRecorderService.recoverInterruptedRecordings(defaults: defaults, directory: directory)
+        #expect(found == [InterruptedRecording(fileName: name, durationSeconds: 2.0)])
+
+        // Not yazılınca açılışın çağırdığı unutma, kaydı da kaldırıyor.
+        AudioRecorderService.forgetInterruptedRecording(named: name, defaults: defaults)
+        #expect(AudioRecorderService.unsavedRecordingNote(named: name, defaults: defaults) == nil)
+        #expect(AudioRecorderService.interruptedRecordingFileNames(defaults: defaults).isEmpty)
+        #expect(defaults.object(forKey: AudioRecorderService.unsavedNotesKey) == nil)
+    }
+
+    @Test("Sesi olmayan not için işaret kurulmuyor")
+    func unsavedRecordingNeedsAudio() {
+        let note = NoteSummary(
+            title: "Sessiz",
+            durationSeconds: 5,
+            mode: .offlineZeroCloud,
+            template: .quickNotes,
+            summaryMarkdown: "",
+            rawTranscript: ""
+        )
+        #expect(UnsavedRecordingNote(note: note) == nil)
+    }
+
+    @Test("Çözülemeyen kayıt dosyayı korumasız bırakmıyor")
+    func undecodableUnsavedRecordingStillProtectsFile() {
+        // Bir kaydın mod bilgisi okunamasa bile dosya adı korunan listede
+        // kalmalı; yoksa 24 saat sonra yetim diye silinirdi.
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let good = UnsavedRecordingNote(
+            fileName: "rec_iyi.wav",
+            title: "İyi",
+            createdAt: Date(timeIntervalSince1970: 1_800_000_000),
+            mode: .offlineZeroCloud,
+            template: .quickNotes,
+            sourceTrigger: .manual
+        )
+        AudioRecorderService.markUnsavedRecording(good, defaults: defaults)
+        var stored = defaults.dictionary(forKey: AudioRecorderService.unsavedNotesKey) as? [String: Data] ?? [:]
+        stored["rec_bozuk.wav"] = Data("{\"mode\":\"gelecekMod\"}".utf8)
+        defaults.set(stored, forKey: AudioRecorderService.unsavedNotesKey)
+
+        #expect(AudioRecorderService.unsavedRecordingNote(named: "rec_bozuk.wav", defaults: defaults) == nil)
+        #expect(AudioRecorderService.unsavedRecordingNote(named: "rec_iyi.wav", defaults: defaults) == good)
+        #expect(Set(AudioRecorderService.interruptedRecordingFileNames(defaults: defaults))
+                == ["rec_iyi.wav", "rec_bozuk.wav"])
+    }
+
+    @Test("Aynı dosya için ikinci işaret öncekinin yerine geçiyor; liste sınırlı")
+    func unsavedRecordingsAreReplacedAndBounded() {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let base = Date(timeIntervalSince1970: 1_800_000_000)
+
+        func info(_ index: Int, mode: ProcessingMode = .offlineZeroCloud) -> UnsavedRecordingNote {
+            UnsavedRecordingNote(
+                fileName: "rec_\(index).wav",
+                title: "Kayıt \(index)",
+                createdAt: base.addingTimeInterval(Double(index)),
+                mode: mode,
+                template: .quickNotes,
+                sourceTrigger: .manual
+            )
+        }
+
+        AudioRecorderService.markUnsavedRecording(info(0), defaults: defaults)
+        AudioRecorderService.markUnsavedRecording(info(0, mode: .onlineCloudFast), defaults: defaults)
+        #expect(AudioRecorderService.unsavedRecordingNote(named: "rec_0.wav", defaults: defaults)?.mode == .onlineCloudFast)
+        #expect(AudioRecorderService.interruptedRecordingFileNames(defaults: defaults) == ["rec_0.wav"])
+
+        // Sınır 16: 17. işaret EN ESKİ kaydı (rec_0) düşürüyor.
+        for index in 1...16 {
+            AudioRecorderService.markUnsavedRecording(info(index), defaults: defaults)
+        }
+        let names = AudioRecorderService.interruptedRecordingFileNames(defaults: defaults)
+        #expect(names.count == 16)
+        #expect(!names.contains("rec_0.wav"))
+        #expect(names.contains("rec_16.wav"))
+    }
 }
