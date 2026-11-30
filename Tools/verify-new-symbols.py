@@ -62,7 +62,7 @@ foregroundStyle frame fractionCompleted
 hasPrefix hasSuffix headline hidden horizontal
 ignoresSafeArea init inline isEmpty isLetter isNumber
 joined keys
-last lineLimit localizedDescription lowercased
+last lineLimit localizedDescription lock lowercased
 main map max medium milliseconds min monospacedDigit
 multilineTextAlignment
 never none now
@@ -73,7 +73,7 @@ replacingOccurrences resume reversed rounded rotationEffect
 seconds semibold shadow shared sheet sleep some sorted split
 standard startIndex stroke strokeBorder suffix
 tag task timeIntervalSince1970 top tracking trimmingCharacters
-uppercased utf8 value values vertical
+unlock uppercased utf8 value values vertical
 write
 """.split())
 

@@ -269,6 +269,8 @@ private final class FailingQuotaStorage: QuotaStorage, @unchecked Sendable {
     private var bootstrapped = false
     private var periodStart: Date?
     private var plans: [QuotaLane: Double] = [:]
+    private var consumed: [QuotaLane: Double] = [:]
+    private var syncedConsumed: [QuotaLane: Double] = [:]
     private var failing = true
 
     var writesFail: Bool {
@@ -331,6 +333,32 @@ private final class FailingQuotaStorage: QuotaStorage, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !failing else { return false }
         plans[lane] = minutes
+        return true
+    }
+
+    func readConsumedSeconds(_ lane: QuotaLane) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        return consumed[lane]
+    }
+
+    @discardableResult
+    func writeConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !failing else { return false }
+        consumed[lane] = seconds
+        return true
+    }
+
+    func readSyncedConsumedSeconds(_ lane: QuotaLane) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        return syncedConsumed[lane]
+    }
+
+    @discardableResult
+    func writeSyncedConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !failing else { return false }
+        syncedConsumed[lane] = seconds
         return true
     }
 }

@@ -53,6 +53,20 @@ public protocol QuotaStorage: Sendable {
     func readPlanMinutes(_ lane: QuotaLane) -> Double?
     @discardableResult func writePlanMinutes(_ minutes: Double, lane: QuotaLane) -> Bool
 
+    /// Bu havuzda ŞİMDİYE KADAR harcanan toplam saniye — geri gitmeyen sayaç.
+    ///
+    /// Bakiyeden ayrı tutulmak zorunda: sunucuya bildirilecek olan şey bakiye
+    /// DEĞİL, tüketim. Bakiye sunucunun verdiği ile cihazın harcadığının farkı
+    /// ve o farkı sunucunun hesaplaması gerekiyor — cihazın söylediği bakiyeye
+    /// güvenmek, kotayı cihazın beyanına bırakmak olurdu.
+    func readConsumedSeconds(_ lane: QuotaLane) -> Double?
+    @discardableResult func writeConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool
+
+    /// Sunucunun ALDIĞINI ONAYLADIĞI sayaç değeri. Aradaki fark, henüz
+    /// bildirilmemiş tüketim.
+    func readSyncedConsumedSeconds(_ lane: QuotaLane) -> Double?
+    @discardableResult func writeSyncedConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool
+
     func isBootstrapped() -> Bool
     @discardableResult func markBootstrapped() -> Bool
 
@@ -79,6 +93,8 @@ public final class KeychainQuotaStorage: QuotaStorage {
 
     private func balanceKey(_ lane: QuotaLane) -> String { "remaining_seconds_\(lane.rawValue)_v2" }
     private func planKey(_ lane: QuotaLane) -> String { "plan_minutes_\(lane.rawValue)_v2" }
+    private func consumedKey(_ lane: QuotaLane) -> String { "consumed_seconds_\(lane.rawValue)_v2" }
+    private func syncedKey(_ lane: QuotaLane) -> String { "synced_consumed_\(lane.rawValue)_v2" }
 
     public func readBalanceSeconds(_ lane: QuotaLane) -> Double? {
         readDouble(key: balanceKey(lane))
@@ -97,6 +113,24 @@ public final class KeychainQuotaStorage: QuotaStorage {
     @discardableResult
     public func writePlanMinutes(_ minutes: Double, lane: QuotaLane) -> Bool {
         writeDouble(max(0, minutes), key: planKey(lane))
+    }
+
+    public func readConsumedSeconds(_ lane: QuotaLane) -> Double? {
+        readDouble(key: consumedKey(lane))
+    }
+
+    @discardableResult
+    public func writeConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        writeDouble(max(0, seconds), key: consumedKey(lane))
+    }
+
+    public func readSyncedConsumedSeconds(_ lane: QuotaLane) -> Double? {
+        readDouble(key: syncedKey(lane))
+    }
+
+    @discardableResult
+    public func writeSyncedConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        writeDouble(max(0, seconds), key: syncedKey(lane))
     }
 
     public func readPeriodStart() -> Date? {
@@ -199,6 +233,8 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
     private let lock = NSLock()
     private var balances: [QuotaLane: Double]
     private var plans: [QuotaLane: Double]
+    private var consumed: [QuotaLane: Double] = [:]
+    private var syncedConsumed: [QuotaLane: Double] = [:]
     private var bootstrapped: Bool
     private var periodStart: Date?
 
@@ -262,6 +298,30 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
         return plans[lane]
     }
 
+    public func readConsumedSeconds(_ lane: QuotaLane) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        return consumed[lane]
+    }
+
+    @discardableResult
+    public func writeConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        consumed[lane] = max(0, seconds)
+        return true
+    }
+
+    public func readSyncedConsumedSeconds(_ lane: QuotaLane) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        return syncedConsumed[lane]
+    }
+
+    @discardableResult
+    public func writeSyncedConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        syncedConsumed[lane] = max(0, seconds)
+        return true
+    }
+
     @discardableResult
     public func writePlanMinutes(_ minutes: Double, lane: QuotaLane) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -291,6 +351,46 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         periodStart = date
         return true
+    }
+}
+
+// MARK: - Sunucu durumu
+
+/// Sunucunun bir havuz için söylediği son söz.
+public struct QuotaLaneState: Sendable, Equatable {
+
+    /// Sunucunun hesapladığı bakiye.
+    public let balanceSeconds: Double
+    /// Sunucunun ALDIĞINI onayladığı tüketim sayacı değeri.
+    ///
+    /// Gönderdiğimiz değerden küçük olabilir (sunucu kısmen kabul etti) ama
+    /// büyük olmamalı; `QuotaManager` büyük geleni kırpıyor.
+    public let acceptedConsumedSeconds: Double
+    public let planMinutes: Double
+
+    public init(balanceSeconds: Double, acceptedConsumedSeconds: Double, planMinutes: Double) {
+        self.balanceSeconds = balanceSeconds
+        self.acceptedConsumedSeconds = acceptedConsumedSeconds
+        self.planMinutes = planMinutes
+    }
+}
+
+public struct QuotaServerState: Sendable, Equatable {
+
+    public let offline: QuotaLaneState
+    public let online: QuotaLaneState
+    /// Dönem başlangıcı da sunucudan geliyor: cihaz saatine dayanan yerel
+    /// yenilemenin (bkz. `renewIfNeeded`) açığını kapatan şey bu.
+    public let periodStart: Date
+
+    public init(offline: QuotaLaneState, online: QuotaLaneState, periodStart: Date) {
+        self.offline = offline
+        self.online = online
+        self.periodStart = periodStart
+    }
+
+    public subscript(lane: QuotaLane) -> QuotaLaneState {
+        lane == .online ? online : offline
     }
 }
 
@@ -346,6 +446,40 @@ public final class QuotaManager: Sendable {
         storage.readPlanMinutes(lane) ?? Self.freeMinutes(lane)
     }
 
+    /// Bu havuzda şimdiye kadar harcanan toplam saniye. Geri gitmeyen sayaç.
+    public func consumedTotalSeconds(_ lane: QuotaLane) -> Double {
+        max(0, storage.readConsumedSeconds(lane) ?? 0)
+    }
+
+    /// Sunucuya henüz bildirilmemiş tüketim.
+    ///
+    /// Cihaz içi işleme sunucuya hiç uğramadığı için sunucu o havuzu ölçemiyor;
+    /// tek kaynağı bu sayı. Bağlantı geldiğinde `QuotaSyncService` bunu
+    /// bildiriyor ve sunucu gerçek bakiyeyi geri yolluyor.
+    public func unreportedSeconds(_ lane: QuotaLane) -> Double {
+        let synced = max(0, storage.readSyncedConsumedSeconds(lane) ?? 0)
+        return max(0, consumedTotalSeconds(lane) - synced)
+    }
+
+    public func unreportedMinutes(_ lane: QuotaLane) -> Double {
+        unreportedSeconds(lane) / 60.0
+    }
+
+    /// Herhangi bir havuzda bildirilmemiş tüketim var mı — senkron gerekli mi.
+    public func hasUnreportedUsage() -> Bool {
+        QuotaLane.allCases.contains { unreportedSeconds($0) > 0 }
+    }
+
+    /// İçinde bulunulan dönemin başlangıcı.
+    ///
+    /// Senkron bunu sunucuya gönderiyor ki sunucu kendi dönemiyle çelişkiyi
+    /// görebilsin. Kurulum yapılmamışsa `nil`.
+    public func periodStart(now: Date = Date()) -> Date? {
+        bootstrapIfNeeded(now: now)
+        guard let start = storage.readPeriodStart() else { return nil }
+        return Self.currentPeriodStart(anchor: start, now: now, calendar: calendar)
+    }
+
     /// Bakiyenin bir sonraki yenileneceği an — paywall ve panel bunu gösteriyor.
     ///
     /// Havuz parametresi YOK: dönem ikisi için ortak. Havuz başına ayrı tarih
@@ -371,6 +505,21 @@ public final class QuotaManager: Sendable {
         guard storage.writeBalanceSeconds(currentBalance - durationSeconds, lane: lane) else {
             throw AuraError.quotaStorageUnavailable
         }
+
+        // SIRA BİLİNÇLİ: önce bakiye, sonra sayaç.
+        //
+        // Sayaç yazılamazsa bu harcama sunucuya hiç bildirilmiyor; kullanıcı
+        // dakikayı ödemiş oluyor ama biz alacağımızı kaybediyoruz. Ters sırada
+        // olsaydı sayaç "harcandı" derken bakiye düşmemiş olurdu ve `guard`
+        // hata fırlattığı için kullanıcı hem sonucunu hem dakikasını
+        // kaybederdi. Depo arızalandığında kaybeden taraf biz olmalıyız.
+        bumpConsumed(durationSeconds, lane: lane)
+    }
+
+    /// Sayacı yalnızca İLERİ taşır — tasarımı gereği geri gitmiyor.
+    private func bumpConsumed(_ seconds: Double, lane: QuotaLane) {
+        guard seconds > 0 else { return }
+        storage.writeConsumedSeconds(consumedTotalSeconds(lane) + seconds, lane: lane)
     }
 
     /// Tek havuza dakika ekler — imzalı bilet ve mağaza doğrulaması bunu çağırıyor.
@@ -400,6 +549,50 @@ public final class QuotaManager: Sendable {
         return storage.writePeriodStart(now)
     }
 
+    // MARK: Senkron
+
+    /// Sunucunun söylediği durumu yerel duruma uygular.
+    ///
+    /// Bakiye doğrudan yazılmıyor, UZLAŞTIRILIYOR. Sunucu yanıtı yoldayken
+    /// kullanıcı kayıt yapmış olabilir; o tüketim sunucunun hesabına dahil
+    /// değil. Yanıtı olduğu gibi yazmak o kaydı ücretsiz yapardı.
+    ///
+    /// Formül: `sunucununBakiyesi − (şimdikiSayaç − sunucununKabulEttiğiSayaç)`
+    ///
+    /// DÖNEM olduğu gibi yazılmıyor, `now`a göre NORMALLEŞTİRİLİYOR. Sunucunun
+    /// yolladığı tarih bir aydan eskiyse (abonelik çıpası göndermiş olabilir,
+    /// ya da cihaz saati ileridedir) ham yazılan değer, hemen ardından çalışan
+    /// `renewIfNeeded`i tetikler ve az önce yazılan sunucu bakiyesi iki
+    /// havuzda birden tam plana çevrilirdi — her senkron bedava bir aylık
+    /// dolum demek. Normalleştirilmiş değerde `current == start` olduğu için
+    /// yerel yenileme tetiklenmiyor.
+    ///
+    /// Dönem burada GERİYE de gidebilir ve bu bilinçli: sunucu konuştuğunda
+    /// son söz onun. Saatini ileri alıp erken yenileme koparan cihazda harcama
+    /// yine sayaca işliyor; bir sonraki senkronda sunucu o tüketimi görüp
+    /// bakiyeyi buna göre yolluyor.
+    @discardableResult
+    public func apply(_ state: QuotaServerState, now: Date = Date()) -> Bool {
+        for lane in QuotaLane.allCases {
+            let laneState = state[lane]
+
+            // Sunucu gönderdiğimizden FAZLASINI onaylayamaz. Kırpılmasaydı,
+            // hatalı bir sunucu yanıtı hiç bildirmediğimiz tüketimi
+            // "bildirildi" sayar ve kaydımızdan silerdi.
+            let accepted = min(max(0, laneState.acceptedConsumedSeconds), consumedTotalSeconds(lane))
+            let sinceAccepted = max(0, consumedTotalSeconds(lane) - accepted)
+            let reconciled = max(0, laneState.balanceSeconds - sinceAccepted)
+
+            guard storage.writePlanMinutes(laneState.planMinutes, lane: lane) else { return false }
+            guard storage.writeBalanceSeconds(reconciled, lane: lane) else { return false }
+            guard storage.writeSyncedConsumedSeconds(accepted, lane: lane) else { return false }
+        }
+
+        // Dönem en sonda: önceki yazmalardan biri düşerse dönem ilerlemesin.
+        let normalized = Self.currentPeriodStart(anchor: state.periodStart, now: now, calendar: calendar)
+        return storage.writePeriodStart(normalized)
+    }
+
     // MARK: Aylık yenileme
 
     /// Dönem dolduysa İKİ havuzu da kendi plan dakikasına eşitler.
@@ -411,7 +604,8 @@ public final class QuotaManager: Sendable {
     /// Bilinen sınır: cihaz saatini ileri alan kullanıcı erken yenileme
     /// alabilir. Bunun gerçek savunması sunucu tarafı (imzalı dakika bileti,
     /// `SecureTicketStore`); cihazda güvenilir bir saat kaynağı yok. Saati
-    /// geriye almak ise işe yaramıyor — dönem başlangıcı asla geri gitmiyor.
+    /// geriye almak ise işe yaramıyor — dönem başlangıcı YEREL yenilemede asla
+    /// geri gitmiyor. Onu geri çekebilen tek şey sunucu senkronu (`apply`).
     private func renewIfNeeded(now: Date) {
         guard let start = storage.readPeriodStart() else { return }
 

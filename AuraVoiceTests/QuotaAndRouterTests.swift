@@ -153,6 +153,13 @@ private struct FailingWriteStorage: QuotaStorage {
     func writePeriodStart(_ date: Date) -> Bool { false }
     func readPlanMinutes(_ lane: QuotaLane) -> Double? { nil }
     func writePlanMinutes(_ minutes: Double, lane: QuotaLane) -> Bool { false }
+
+    // Tüketim sayacı da yazılamıyor. `deductUsage` bakiyede zaten düştüğü
+    // için sayaca hiç sıra gelmiyor; yine de protokolün tamamı karşılanmalı.
+    func readConsumedSeconds(_ lane: QuotaLane) -> Double? { nil }
+    func writeConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool { false }
+    func readSyncedConsumedSeconds(_ lane: QuotaLane) -> Double? { nil }
+    func writeSyncedConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool { false }
 }
 
 // MARK: - Router

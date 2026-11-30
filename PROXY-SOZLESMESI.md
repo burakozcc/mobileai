@@ -212,6 +212,76 @@ yoksa iki taraf sürekli birkaç saniye ayrışır.
 Cihaz içi işleme sunucuya hiç uğramıyor. Sunucu bu havuzu **ölçemez**,
 yalnızca verir. Cihaz harcar ve bağlantı geldiğinde raporlar.
 
+İstemci tarafı **yazıldı**: `QuotaSyncService`. Ağ geri geldiği an ve ön plana
+her dönüşte tetikleniyor.
+
+#### `POST /v1/quota/sync`
+
+```json
+→ { "deviceId": "…",
+    "offline": { "consumedSeconds": 4320.0 },
+    "online":  { "consumedSeconds": 1800.0 },
+    "periodStartMs": 1760000000000 }
+```
+
+```json
+← { "offline": { "balanceSeconds": 900.0,
+                 "acceptedConsumedSeconds": 4320.0,
+                 "planMinutes": 20 },
+    "online":  { "balanceSeconds": 600.0,
+                 "acceptedConsumedSeconds": 1800.0,
+                 "planMinutes": 10 },
+    "periodStartMs": 1760000000000 }
+```
+
+**Yanıttaki `periodStartMs` YÜRÜRLÜKTEKİ dönemin başı olmalı** — abonelik
+çıpası (ilk satın alma tarihi) değil. İstemci gelen değeri yine de bugüne en
+yakın ay sınırına normalleştiriyor (`QuotaManager.apply`), çünkü bir aydan eski
+bir tarih olduğu gibi yazılsaydı yerel aylık yenileme hemen tetiklenip
+sunucunun bakiyesini tam plana çevirirdi. Normalleştirme cihaz saatine
+dayandığı için kesin değil; doğru değeri göndermek sunucunun işi.
+
+**`consumedSeconds` KÜMÜLATİF, delta değil.** Cihaz "bugüne kadar toplam şu
+kadar harcadım" diyor. Sunucu bakiyeyi `verilen − bildirilen` olarak hesaplıyor.
+
+Bu, sözleşmenin en önemli maddesi ve §2.1'in doğrudan sonucu: istemci
+408/409/429/5xx kodlarında kendiliğinden üç kez deniyor. Delta gönderilseydi
+aynı harcama birkaç kez düşerdi ya da yanıt kaybolunca hiç düşmezdi. Kümülatif
+sayaçta tekrar zararsız — **sunucu gördüğü en yüksek değeri saklamalı**, asla
+toplama yapmamalı.
+
+Sayacın geri gitmesi (uygulama silinip yeniden kurulmuş, cihaz kimliği
+değişmiş) **alacak affı sayılmamalı**: sunucu kendi yüksek su seviyesini
+koruyup düşük geleni yok saymalı.
+
+**`acceptedConsumedSeconds`** sunucunun aldığını onayladığı değer. Cihaz bunu
+"bildirildi" işareti olarak saklıyor; aradaki fark bir sonraki senkronda
+tekrar gidiyor. Sunucu **gönderilenden büyük bir değer dönmemeli** — istemci
+büyük geleni kırpıyor (`QuotaManager.apply`), çünkü onaylanmamış tüketimin
+kaydımızdan silinmesi alacağı kaybetmek olurdu.
+
+#### İki havuzun sayacı farklı güvenilirlikte
+
+| Havuz | Sunucunun kaynağı | Kural |
+|---|---|---|
+| `online` | **Kendi ölçümü** — her istek sunucudan geçiyor | `max(kendi ölçümü, bildirilen)` |
+| `offline` | **Yalnızca cihazın bildirimi** — başka kaynak yok | Bildirilen (kendi yüksek su seviyesiyle) |
+
+Bulut havuzunda cihazın bildirimine güvenmek gereksiz ve riskli: sunucu zaten
+her isteği görüyor. `max` alınması, eksik bildiren bir istemciye karşı savunma.
+
+#### Yanıt yoldayken yapılan harcama
+
+Cihaz sayacı istekten ÖNCE okuyor. Yanıt dönene kadar kullanıcı kayıt yapmış
+olabilir ve o tüketim sunucunun hesabına dahil değil. İstemci bunu şöyle
+uzlaştırıyor:
+
+```
+yeniBakiye = sunucununBakiyesi − (şimdikiSayaç − acceptedConsumedSeconds)
+```
+
+Sunucunun bu konuda yapması gereken bir şey yok; bilmesi yeterli.
+
 ### 5.4 Karar bekleyen tek şey
 
 Bir cihaz ne kadar süre çevrimdışı kalabilir?
@@ -378,7 +448,9 @@ bileti tekrar döndürmesi zararsız).
 
 1. **Oturum jetonu** (§8.1) — bu olmadan hiçbir proxy isteği çalışmıyor.
 2. **Sağlayıcı geçişi** (§3) — bulut modunu ayağa kaldıran asıl iş.
-3. **Kota muhasebesi** (§5) — bulut havuzu sunucuda; §5.4'teki sayıya karar ver.
+3. **Kota muhasebesi** (§5) — bulut havuzu sunucuda. `POST /v1/quota/sync`
+   istemci tarafında hazır ve testli; sunucu tarafı eksik. §5.4'teki sayıya
+   da karar verilmeli.
 4. **Bilet imzalama** (§6) — `AuraTicketPublicKey`'i doldur, cihaz içi havuzu
    verebilir hale gel.
 5. **Kurumsal uç noktalar** (§4) — istemci hazır, yalnız sunucu eksik.
@@ -394,4 +466,6 @@ Sunucu geldiğinde uygulamada şunlar gerekiyor:
 - `AuraTicketPublicKey`'in doldurulması.
 - Oturum jetonu akışının yazılması (§8.1) — **bugün hiç yok**.
 - `cloudQuotaExhausted` hatasının eklenmesi ve yedeklenemez sayılması (§7.1).
-- Çevrimdışı kullanımın raporlanması (§5.3) — bugün hiç yok.
+- ~~Çevrimdışı kullanımın raporlanması (§5.3)~~ — **yazıldı** (`QuotaSyncService`).
+  Proxy adresi tanımlanana kadar servis `nil` kalıyor ve tüketim sayacı
+  birikiyor; sunucu geldiğinde tek senkronla geçmiş tüketim de bildiriliyor.

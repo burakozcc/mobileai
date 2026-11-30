@@ -164,6 +164,12 @@ public final class DashboardViewModel {
     // MARK: Bağımlılıklar
 
     @ObservationIgnored private let quotaManager: QuotaManager
+    /// Çevrimdışı harcanan dakikaları sunucuyla uzlaştıran servis.
+    ///
+    /// `nil` olabilir ve bugün öyle: proxy adresi tanımlı olmadığı için
+    /// `makeDefault` nil dönüyor. O durumda tüketim sayacı birikmeye devam
+    /// ediyor, sunucu geldiğinde tek senkronla geçmiş de bildiriliyor.
+    @ObservationIgnored private var syncService: QuotaSyncService?
     @ObservationIgnored private let calendarService: CalendarTriggerService
     @ObservationIgnored private let notificationManager: NotificationManager
     @ObservationIgnored private let repository: any NoteRepository
@@ -184,9 +190,11 @@ public final class DashboardViewModel {
         calendarService: CalendarTriggerService = .shared,
         notificationManager: NotificationManager = .shared,
         repository: any NoteRepository = DatabaseManager.shared,
-        launchInbox: RecordingLaunchInbox = .shared
+        launchInbox: RecordingLaunchInbox = .shared,
+        syncService: QuotaSyncService? = nil
     ) {
         self.quotaManager = quotaManager
+        self.syncService = syncService
         self.calendarService = calendarService
         self.notificationManager = notificationManager
         self.repository = repository
@@ -213,6 +221,12 @@ public final class DashboardViewModel {
     /// `.task` içinde bir kez çağrılır: akışlara abone olur, izinleri toplar,
     /// takvim tetikleyicilerini senkronlar.
     public func bootstrap() async {
+        // Enjekte edilmediyse varsayılanı kur. `makeDefault` @MainActor ve
+        // proxy rotası yoksa nil dönüyor.
+        if syncService == nil {
+            syncService = QuotaSyncService.makeDefault(quota: quotaManager)
+        }
+
         observeNotificationEvents()
         observeCallStates()
         observeNetwork()
@@ -238,6 +252,7 @@ public final class DashboardViewModel {
         defer { isSyncing = false }
 
         reloadQuota()
+        syncQuota()
         isOfflineModelReady = OfflineModelManager.isOfflineReady()
 
         // Widget kotayı kendi hesaplamıyor; buradan besleniyor.
@@ -449,6 +464,26 @@ public final class DashboardViewModel {
         publishSnapshot()
     }
 
+    /// Çevrimdışı tüketimi sunucuyla uzlaştırır.
+    ///
+    /// Sonuç kullanıcıya GÖSTERİLMİYOR: senkron arka plan işi ve başarısız
+    /// olması kullanıcının çözebileceği bir şey değil. Sayaç kümülatif olduğu
+    /// için başarısız denemede kayıp da yok — bir sonraki denemede aynı değer
+    /// gidiyor.
+    ///
+    /// Sıklık denetimi servisin kendisinde (`minimumAttemptInterval`): ağ
+    /// durumu metroda saniyede birkaç kez değişebiliyor ve her dalgalanma bir
+    /// istek üretmemeli.
+    private func syncQuota() {
+        guard let syncService else { return }
+        Task { [weak self] in
+            guard case .synced = await syncService.sync() else { return }
+            // Sunucu bakiyeyi değiştirdi; ekran ve widget bayat kalmasın.
+            self?.reloadQuota()
+            self?.publishSnapshot()
+        }
+    }
+
     // MARK: Kota tazeleme
 
     /// İki havuzu ve iki planı birlikte okur.
@@ -490,7 +525,12 @@ public final class DashboardViewModel {
         guard networkToken == nil else { return }
         NetworkMonitor.shared.start()
         networkToken = NetworkMonitor.shared.observe { [weak self] state in
-            Task { @MainActor in self?.networkReachability = state }
+            Task { @MainActor in
+                self?.networkReachability = state
+                // Bağlantı geri geldiği AN uzlaştırma. Kullanıcı uçaktan
+                // inip uygulamayı açmasa bile — panel açıkken de olur.
+                if state == .reachable { self?.syncQuota() }
+            }
         }
     }
 
