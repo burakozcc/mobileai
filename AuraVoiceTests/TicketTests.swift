@@ -514,3 +514,146 @@ struct TicketRedemptionViewModelTests {
         #expect(viewModel.outcome == .failure(TicketError.malformed.errorDescription ?? ""))
     }
 }
+
+// MARK: - Güvenilmeyen girdi sınırları
+
+@Suite("Bilet girdi sınırları")
+struct TicketInputBoundsTests {
+
+    private func json(minutes: String, issuedAtMs: String = "1760000000000", expiresAtMs: String = "1760003600000") -> Data {
+        Data("""
+        {"ticket":{"id":"a","subject":"device-1","plan":"pro","lane":"online","minutes":\(minutes),"issuedAtMs":\(issuedAtMs),"expiresAtMs":\(expiresAtMs)},"signature":"AA=="}
+        """.utf8)
+    }
+
+    @Test("Aralık dışı dakika çökertmeden bozuk sayılıyor", arguments: ["1e300", "-1e300", "1000001"])
+    func hugeMinutesAreMalformed(minutes: String) {
+        // Eskiden bu metin imza denetlenmeden kanonik gövde hesaplanırken
+        // `Int64(Double)` tuzağıyla uygulamayı düşürüyordu.
+        #expect(throws: TicketError.malformed) {
+            _ = try SignedTicket.decode(json(minutes: minutes))
+        }
+    }
+
+    @Test("Aralık dışı zaman damgası bozuk sayılıyor", arguments: ["9223372036854775807", "-1"])
+    func outOfRangeTimestampIsMalformed(value: String) {
+        #expect(throws: TicketError.malformed) {
+            _ = try SignedTicket.decode(json(minutes: "10", issuedAtMs: value))
+        }
+        #expect(throws: TicketError.malformed) {
+            _ = try SignedTicket.decode(json(minutes: "10", expiresAtMs: value))
+        }
+    }
+
+    @Test("Sınırdaki dakika hâlâ çözülüyor")
+    func boundaryMinutesDecode() throws {
+        let decoded = try SignedTicket.decode(json(minutes: "1000000"))
+        #expect(decoded.ticket.minutes == 1_000_000)
+    }
+
+    @Test("Kodla kurulmuş dev bilet doğrulamada çökmüyor")
+    func hugeInMemoryTicketDoesNotTrap() {
+        // Çözümleme sınırını atlayıp doğrudan kurulan bilet: kanonik gövde
+        // yine hesaplanabilmeli ve imza reddedilmeli.
+        let huge = MinuteTicket(
+            id: "dev", subject: "device-1", plan: "pro", lane: .online,
+            minutes: 1e300, issuedAt: anchor, expiresAt: anchor.addingTimeInterval(60)
+        )
+        #expect(huge.milliMinutes == Int64.max)
+        let signed = SignedTicket(ticket: huge, signature: Data(repeating: 0, count: 64).base64EncodedString())
+
+        #expect(throws: TicketError.invalidSignature) {
+            try TicketSigner().verifier.verify(signed, subject: "device-1", now: anchor)
+        }
+    }
+
+    @Test("Sonsuz ve NaN dakika tamsayıya çevrilirken tuzak atmıyor")
+    func nonFiniteMinutesSaturate() {
+        let infinite = makeTicket(minutes: .infinity)
+        let notANumber = makeTicket(minutes: .nan)
+        #expect(infinite.milliMinutes == Int64.max)
+        #expect(notANumber.milliMinutes == 0)
+    }
+}
+
+// MARK: - Defter dayanıklılığı
+
+@Suite("Bilet defteri dayanıklılığı", .serialized)
+struct TicketLedgerIntegrityTests {
+
+    private let signer = TicketSigner()
+    private let day: TimeInterval = 86_400
+
+    @Test("Defter okunamıyorsa bozdurma reddediliyor")
+    func unreadableLedgerBlocksRedeem() async throws {
+        let quota = makeQuota()
+        let storage = InMemoryTicketLedgerStorage(readsFail: true)
+        let store = makeStore(signer: signer, quota: quota, storage: storage)
+
+        await #expect(throws: TicketError.ledgerUnreadable) {
+            _ = try await store.redeem(signer.sign(makeTicket(minutes: 45)), deviceNow: anchor)
+        }
+        #expect(quota.getRemainingMinutes(.online) == 0)
+    }
+
+    @Test("Çözülemeyen defter boş sayılıp üzerine yazılmıyor")
+    func corruptLedgerIsNotOverwritten() async throws {
+        let quota = makeQuota()
+        let corrupt = Data("bozuk-defter".utf8)
+        let storage = InMemoryTicketLedgerStorage(payload: corrupt)
+        let store = makeStore(signer: signer, quota: quota, storage: storage)
+
+        await #expect(throws: TicketError.ledgerUnreadable) {
+            _ = try await store.redeem(signer.sign(makeTicket(minutes: 45)), deviceNow: anchor)
+        }
+        // Boş defterle devam edilseydi yeni kayıt eskisinin yerine yazılırdı.
+        #expect(storage.readLedger() == corrupt)
+        #expect(quota.getRemainingMinutes(.online) == 0)
+    }
+
+    @Test("Geçici okuma hatası bozdurulmuş bileti unutturmuyor")
+    func transientReadFailureKeepsHistory() async throws {
+        let quota = makeQuota()
+        let storage = InMemoryTicketLedgerStorage()
+        let store = makeStore(signer: signer, quota: quota, storage: storage)
+        let signed = try signer.sign(makeTicket(id: "tekrar", minutes: 30))
+
+        _ = try await store.redeem(signed, deviceNow: anchor)
+
+        storage.setReadsFail(true)
+        await #expect(throws: TicketError.ledgerUnreadable) {
+            _ = try await store.redeem(signer.sign(makeTicket(minutes: 10)), deviceNow: anchor)
+        }
+
+        storage.setReadsFail(false)
+        await #expect(throws: TicketError.alreadyRedeemed) {
+            _ = try await store.redeem(signed, deviceNow: anchor)
+        }
+        #expect(quota.getRemainingMinutes(.online) == 30)
+    }
+
+    @Test("Saati ileri almak geçerli bir kaydı budatmıyor")
+    func clockForwardDoesNotPruneValidEntry() async throws {
+        // A: gün 0'da verilmiş, gün 30'a kadar geçerli.
+        // L: gün 10'da verilmiş, gün 40'a kadar geçerli.
+        // Gün 11'de A bozduruluyor. Saat gün 35'e alınıp L bozduruluyor:
+        // cihaz saatiyle budansaydı A'nın kaydı (30 < 35) silinirdi. Saat gün
+        // 11'e geri alınınca A ikinci kez bozdurulabiliyordu.
+        let quota = makeQuota()
+        let store = makeStore(signer: signer, quota: quota)
+
+        let ticketA = makeTicket(id: "A", minutes: 20, issuedAt: anchor, validFor: 30 * day)
+        let ticketL = makeTicket(id: "L", minutes: 5, issuedAt: anchor.addingTimeInterval(10 * day), validFor: 30 * day)
+        let signedA = try signer.sign(ticketA)
+
+        _ = try await store.redeem(signedA, deviceNow: anchor.addingTimeInterval(11 * day))
+        _ = try await store.redeem(signer.sign(ticketL), deviceNow: anchor.addingTimeInterval(35 * day))
+
+        #expect(await store.ledger().contains("A"))
+
+        await #expect(throws: TicketError.alreadyRedeemed) {
+            _ = try await store.redeem(signedA, deviceNow: anchor.addingTimeInterval(11 * day))
+        }
+        #expect(quota.getRemainingMinutes(.online) == 25)
+    }
+}

@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!--
+        AuraVoice widget uzantisinin gizlilik manifestosu.
+
+        NEDEN AYRI DOSYA: uzanti ayri bir paket (.appex). Ana uygulamanin
+        manifesti onu kapsamiyor; uzanti gerekce isteyen bir API cagirip
+        kendi manifestini tasimazsa yukleme ITMS-91053 ile isaretleniyor.
+
+        Bu dosya `project.yml`deki `path: AuraVoiceWidget` kaynak kokunun
+        altinda durdugu icin XcodeGen onu uzantinin kaynaklarina kendisi
+        ekliyor; ana uygulamanin manifesti de ayni yoldan pakete giriyor.
+
+        Uzanti HICBIR veri toplamiyor ve aga cikmiyor: yalnizca uygulamanin
+        yazdigi kota anlik goruntusunu okuyor ve "kaydi baslat" istegini
+        ayni alana birakiyor.
+    -->
+
+    <key>NSPrivacyTracking</key>
+    <false/>
+
+    <key>NSPrivacyTrackingDomains</key>
+    <array/>
+
+    <key>NSPrivacyCollectedDataTypes</key>
+    <array/>
+
+    <key>NSPrivacyAccessedAPITypes</key>
+    <array>
+        <dict>
+            <!--
+                1C8F.1 = App Group alani: `SharedLaunchContract.swift`
+                uzantiya da derleniyor ve
+                `UserDefaults(suiteName: "group.com.auravoice.shared")`
+                cagiriyor.
+
+                CA92.1 = uzantinin kendi alani: App Group yetkisi yoksa ayni
+                islev `UserDefaults.standard`a dusuyor. O yol da gercek bir
+                erisim oldugu icin beyan ediliyor.
+            -->
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>1C8F.1</string>
+                <string>CA92.1</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>

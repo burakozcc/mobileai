@@ -220,9 +220,11 @@ struct CloudASRClientTests {
         #expect(output.text.contains("Karar verildi"))
     }
 
+    // "klingon" eskiden ilk iki harfiyle "kl" (Grönlandca) dönüyordu; uydurma
+    // kod boş koddan kötü, artık tanınmayan ad boş dönüyor.
     @Test("Dil adı ISO koduna indirgenir", arguments: zip(
         ["turkish", "english", "TR", "", "klingon"],
-        ["tr", "en", "tr", "", "kl"]
+        ["tr", "en", "tr", "", ""]
     ))
     func normalizesLanguage(input: String, expected: String) {
         #expect(CloudASRClient.normalizeLanguage(input.isEmpty ? nil : input) == expected)

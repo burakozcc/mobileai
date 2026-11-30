@@ -158,8 +158,8 @@ struct PaywallViewModelTests {
         #expect(!viewModel.isLoading)
     }
 
-    @Test("Satın alma kotayı plan sınırına çekiyor")
-    func purchaseResetsQuota() async {
+    @Test("Satın alma iki planın farkını her havuza ekliyor")
+    func purchaseAddsPlanDifference() async {
         let quota = makeQuota(seconds: 0)
         let plans = await LocalSubscriptionProvider().loadPlans()
         let viewModel = PaywallViewModel(
@@ -177,8 +177,11 @@ struct PaywallViewModelTests {
         await viewModel.load()
         await viewModel.purchase(plans[1])
 
-        #expect(quota.getRemainingMinutes(.offline) == 3_000)
-        #expect(quota.getRemainingMinutes(.online) == 1_200)
+        // Plan yazılmamış depo ücretsiz plan (20 / 10 dk) sayılıyor ve bakiye
+        // sıfır: ücretsiz dakikanın tamamı bu dönem harcanmış. Yeni planda da
+        // harcanmış sayılıyor → 3000 − 20 ve 1200 − 10.
+        #expect(quota.getRemainingMinutes(.offline) == 2_980)
+        #expect(quota.getRemainingMinutes(.online) == 1_190)
         #expect(viewModel.activePlanID == "aura.pro.monthly")
         #expect(viewModel.message != nil)
     }
@@ -242,8 +245,119 @@ struct PaywallViewModelTests {
 
         await viewModel.restore()
 
-        #expect(quota.getRemainingMinutes(.offline) == 1_500)
-        #expect(quota.getRemainingMinutes(.online) == 600)
+        // Ücretsizden (20 / 10 dk) geri yüklenen plana geçiş: fark ekleniyor.
+        #expect(quota.getRemainingMinutes(.offline) == 1_480)
+        #expect(quota.getRemainingMinutes(.online) == 590)
+        #expect(quota.planMonthlyMinutes(.offline) == 1_500)
         #expect(viewModel.activePlanID == "aura.pro.monthly")
+    }
+
+    @Test("İki kez geri yükleme bakiyeyi artırmaz")
+    func repeatedRestoreDoesNotRefill() async throws {
+        // Eskiden her geri yükleme iki havuzu tam plana dolduruyordu: dakikası
+        // biten abone düğmeye basarak sınırsız dolum alabilirdi.
+        let quota = makeQuota()
+        let viewModel = PaywallViewModel(
+            provider: StubProvider(restoreResult: .restored(
+                planID: "aura.pro.monthly",
+                offlineMinutes: 1_500,
+                onlineMinutes: 600
+            )),
+            quotaManager: quota
+        )
+
+        await viewModel.restore()
+        // 590 dakikanın 500'ü harcanıyor.
+        try quota.deductUsage(durationSeconds: 30_000, lane: .online)
+        #expect(quota.getRemainingMinutes(.online) == 90)
+
+        await viewModel.restore()
+
+        #expect(quota.getRemainingMinutes(.online) == 90)
+        #expect(quota.getRemainingMinutes(.offline) == 1_480)
+    }
+
+    @Test("Aynı planı tekrar satın almak bakiyeyi yenilemez")
+    func repeatedPurchaseDoesNotRefill() async throws {
+        let quota = makeQuota()
+        let plans = await LocalSubscriptionProvider().loadPlans()
+        let viewModel = PaywallViewModel(
+            provider: StubProvider(
+                plans: plans,
+                purchaseResult: .purchased(planID: "aura.pro.monthly", offlineMinutes: 3_000, onlineMinutes: 1_200)
+            ),
+            quotaManager: quota
+        )
+
+        await viewModel.purchase(plans[1])
+        try quota.deductUsage(durationSeconds: 60_000, lane: .offline)
+        #expect(quota.getRemainingMinutes(.offline) == 1_980)
+
+        await viewModel.purchase(plans[1])
+        #expect(quota.getRemainingMinutes(.offline) == 1_980)
+    }
+}
+
+// MARK: - Plan değişimi (yönetici)
+
+@Suite("Plan değişimi")
+struct KotaPlanChangeTests {
+
+    private func utc() -> Calendar {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar
+    }
+
+    private func day(_ month: Int, _ dayOfMonth: Int) -> Date {
+        utc().date(from: DateComponents(year: 2026, month: month, day: dayOfMonth))!
+    }
+
+    @Test("Geri yükleme dönemi bugüne taşımıyor")
+    func restoreKeepsPeriod() {
+        let storage = InMemoryQuotaStorage(
+            initialSeconds: 0, bootstrapped: true, periodStart: day(3, 10), planMinutes: 30
+        )
+        let quota = QuotaManager(storage: storage, calendar: utc())
+
+        #expect(quota.setPlan(offlineMinutes: 60, onlineMinutes: 60, startsNewPeriod: false, now: day(3, 20)))
+
+        #expect(storage.readPeriodStart() == day(3, 10))
+        #expect(quota.nextRenewalDate(now: day(3, 20)) == day(4, 10))
+        // Fark yine ekleniyor: 0 + (60 − 30) dk.
+        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 30)
+    }
+
+    @Test("Ücretsize iniş farkı geri alıyor, sıfırın altına inmiyor")
+    func downgradeSubtractsDifference() {
+        let storage = InMemoryQuotaStorage(
+            offlineSeconds: 100 * 60, onlineSeconds: 5_000 * 60,
+            bootstrapped: true, periodStart: day(3, 10),
+            offlinePlanMinutes: 3_000, onlinePlanMinutes: 1_200
+        )
+        let quota = QuotaManager(storage: storage, calendar: utc())
+
+        #expect(quota.setPlan(offlineMinutes: 20, onlineMinutes: 10, now: day(3, 20)))
+
+        // 100 − 2980 → 0 (kırpılıyor); 5000 − 1190 = 3810
+        #expect(quota.getRemainingMinutes(.offline, now: day(3, 20)) == 0)
+        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 3_810)
+    }
+
+    @Test("Plan değişimi bilet dakikasına dokunmuyor")
+    func planChangeKeepsTopUp() {
+        let storage = InMemoryQuotaStorage(
+            offlineSeconds: 0, onlineSeconds: 0,
+            bootstrapped: true, periodStart: day(3, 10),
+            offlinePlanMinutes: 20, onlinePlanMinutes: 10,
+            onlineTopUpSeconds: 45 * 60
+        )
+        let quota = QuotaManager(storage: storage, calendar: utc())
+
+        #expect(quota.setPlan(offlineMinutes: 20, onlineMinutes: 20, now: day(3, 20)))
+
+        // Plan kovası 0 + 10 dk, ek kova 45 dk.
+        #expect(quota.getRemainingMinutes(.online, now: day(3, 20)) == 55)
+        #expect(quota.topUpSeconds(.online) == 2_700)
     }
 }

@@ -19,24 +19,37 @@ struct RecordingGateTests {
 
     private func makeViewModel(
         quotaSeconds: Double = 30 * 60,
-        mode: ProcessingMode = .offlineZeroCloud
+        mode: ProcessingMode = .offlineZeroCloud,
+        cloudConfigured: Bool = true
     ) -> (DashboardViewModel, RecordingLaunchInbox, String) {
-        makeViewModel(offlineSeconds: quotaSeconds, onlineSeconds: quotaSeconds, mode: mode)
+        makeViewModel(
+            offlineSeconds: quotaSeconds,
+            onlineSeconds: quotaSeconds,
+            mode: mode,
+            cloudConfigured: cloudConfigured
+        )
     }
 
     /// Havuzlara AYRI değer koyan kurucu. Kapının hangi havuza baktığını
     /// sınayabilmenin tek yolu ikisini ayırmak: eşitken, yanlış havuza bakan
     /// bir kapı da testleri geçerdi.
+    ///
+    /// `cloudConfigured` varsayılanı `true`: bu paketin çoğu testi kotayı ve
+    /// model hazırlığını sınıyor ve bulut erişimi onların konusu değil. Gerçek
+    /// varsayılan (Keychain + Info.plist) test ortamında "kurulu değil" döner
+    /// ve bulut modundaki her test, sınamak istediği kapıya varmadan dururdu.
     private func makeViewModel(
         offlineSeconds: Double,
         onlineSeconds: Double,
         mode: ProcessingMode = .offlineZeroCloud,
         offlinePlanMinutes: Double? = nil,
-        onlinePlanMinutes: Double? = nil
+        onlinePlanMinutes: Double? = nil,
+        cloudConfigured: Bool = true
     ) -> (DashboardViewModel, RecordingLaunchInbox, String) {
 
         let suite = "aura.gate.\(UUID().uuidString)"
-        let inbox = RecordingLaunchInbox(defaults: UserDefaults(suiteName: suite)!)
+        let defaults = UserDefaults(suiteName: suite)!
+        let inbox = RecordingLaunchInbox(defaults: defaults)
 
         let viewModel = DashboardViewModel(
             quotaManager: QuotaManager(
@@ -49,10 +62,16 @@ struct RecordingGateTests {
                 )
             ),
             repository: InMemoryNoteRepository(),
-            launchInbox: inbox
+            launchInbox: inbox,
+            // Seçili mod da pakete özel alana yazılıyor. Eskiden
+            // `UserDefaults.standard`a gidiyordu ve paralel koşan başka bir
+            // paketin kurduğu view model bu testin bıraktığı modla açılıyordu.
+            defaults: defaults,
+            cloudAvailability: { cloudConfigured }
         )
-        // `select(mode:)` model yokken offline'ı reddediyor; testin kurmak
-        // istediği durum tam olarak o, bu yüzden doğrudan atanıyor.
+        // `select(mode:)` model yokken offline'ı, erişim yokken bulutu
+        // reddediyor; testin kurmak istediği durum tam olarak o, bu yüzden
+        // doğrudan atanıyor.
         viewModel.mode = mode
         return (viewModel, inbox, suite)
     }
@@ -305,6 +324,194 @@ struct RecordingGateTests {
 
         viewModel.consumeLaunchRequest()
         #expect(viewModel.errorMessage == nil)
+    }
+
+    // MARK: Süren kayıt
+
+    @Test("Kayıt açıkken bildirimdeki Kaydı Başlat niyeti değiştirmiyor")
+    func notificationActionDoesNotReplaceActiveRecording() {
+        // Art arda iki toplantı: birincisi kaydedilirken ikincinin hatırlatması
+        // geliyor ve kullanıcı eylemine basıyor. Eski kod yeni bir niyet
+        // atıyordu; `sheet(item:)` kimliği değişen öğede kayıt ekranını kapatıp
+        // yenisini açtığı için süren kayıt nota dönüşmeden gidiyordu.
+        let (viewModel, _, suite) = makeViewModel(mode: .onlineCloudFast)
+        defer { cleanUp(suite) }
+
+        viewModel.startManualRecording()
+        let firstIntent = viewModel.recordingIntent
+        #expect(firstIntent?.source == .manual)
+
+        viewModel.startRecordingFromNotification(
+            template: .meetingNotes, source: .calendar, title: "İkinci toplantı"
+        )
+
+        #expect(viewModel.recordingIntent == firstIntent)
+        #expect(viewModel.recordingIntent?.contextTitle == nil)
+    }
+
+    @Test("Kayıt yokken bildirimdeki Kaydı Başlat kaydı açıyor")
+    func notificationActionStartsWhenIdle() {
+        // Yukarıdaki korumanın eylemi tümden öldürmediğini sabitliyor.
+        let (viewModel, _, suite) = makeViewModel(mode: .onlineCloudFast)
+        defer { cleanUp(suite) }
+
+        viewModel.startRecordingFromNotification(
+            template: .phoneCallSummary, source: .phoneCall, title: "Görüşme"
+        )
+
+        #expect(viewModel.recordingIntent?.source == .phoneCall)
+        #expect(viewModel.recordingIntent?.template == .phoneCallSummary)
+        #expect(viewModel.recordingIntent?.contextTitle == "Görüşme")
+    }
+
+    @Test("Elle ikinci başlatma da süren kaydın niyetini değiştirmiyor")
+    func secondManualStartKeepsFirstIntent() {
+        let (viewModel, _, suite) = makeViewModel(mode: .onlineCloudFast)
+        defer { cleanUp(suite) }
+
+        viewModel.startManualRecording()
+        let firstIntent = viewModel.recordingIntent
+        #expect(firstIntent != nil)
+
+        viewModel.startCallRecording()
+
+        #expect(viewModel.recordingIntent == firstIntent)
+    }
+
+    @Test("Kayıt sürerken gelen istek kutuda kalmıyor, kayıt bitince yeni kayıt açmıyor")
+    func requestDuringRecordingIsDropped() async {
+        // Kullanıcı kayıt sırasında widget'a dokundu. İstek kutuda kalsaydı,
+        // kayıt 5 dakikalık tazelik penceresi içinde bittiğinde bir sonraki
+        // tazeleme onu tüketir ve istenmemiş bir kayıt ekranı açardı.
+        let (viewModel, inbox, suite) = makeViewModel(mode: .onlineCloudFast)
+        defer { cleanUp(suite) }
+
+        viewModel.startManualRecording()
+        #expect(viewModel.recordingIntent != nil)
+
+        inbox.submit(RecordingLaunchRequest(source: .widget, mode: .onlineCloudFast))
+        viewModel.consumeLaunchRequest()
+        #expect(inbox.peek() == nil)
+
+        await viewModel.recordingFinished(with: nil)
+        #expect(viewModel.recordingIntent == nil)
+
+        viewModel.consumeLaunchRequest()
+        #expect(viewModel.recordingIntent == nil)
+    }
+
+    // MARK: Bulut erişimi
+
+    @Test("Bulut erişimi kurulmamışken bulut kaydı başlamıyor")
+    func cloudRecordingBlockedWithoutCredentials() {
+        // Bugünkü derlemenin gerçek durumu: proxy yok, anahtar yüzeyi yok.
+        // Eskiden kayıt başlıyor, sonunda kimlik hatasıyla — yedeğe de
+        // düşmeden — başarısız oluyordu.
+        let (viewModel, _, suite) = makeViewModel(mode: .onlineCloudFast, cloudConfigured: false)
+        defer { cleanUp(suite) }
+
+        viewModel.startManualRecording()
+
+        #expect(viewModel.recordingIntent == nil)
+        #expect(viewModel.errorMessage != nil)
+        // Çözümü model indirmek ya da dakika almak değil; ikisi de önerilmemeli.
+        #expect(!viewModel.offersModelDownload)
+        #expect(!viewModel.isPaywallPresented)
+    }
+
+    @Test("Bulut yokken boş bulut kotası paywall açmıyor")
+    func noPaywallForUnavailableCloud() {
+        // Kullanılamayan bir özelliğin dakikasını satmaya çalışmak yanıltıcı
+        // olurdu: erişim denetimi kota denetiminden ÖNCE.
+        let (viewModel, _, suite) = makeViewModel(
+            quotaSeconds: 0, mode: .onlineCloudFast, cloudConfigured: false
+        )
+        defer { cleanUp(suite) }
+
+        viewModel.startManualRecording()
+
+        #expect(viewModel.recordingIntent == nil)
+        #expect(!viewModel.isPaywallPresented)
+        #expect(viewModel.errorMessage != nil)
+    }
+
+    @Test("Bulut erişimi yokken bulut modu seçilemiyor")
+    func cloudModeNotSelectableWithoutCredentials() {
+        let (viewModel, _, suite) = makeViewModel(mode: .offlineZeroCloud, cloudConfigured: false)
+        defer { cleanUp(suite) }
+
+        viewModel.select(mode: .onlineCloudFast)
+
+        #expect(viewModel.mode == .offlineZeroCloud)
+        #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.readiness(for: .onlineCloudFast) == .cloudUnavailable)
+    }
+
+    @Test("Bulut erişimi varken bulut modu seçilebiliyor ve hazır görünüyor")
+    func cloudModeSelectableWithCredentials() {
+        let (viewModel, _, suite) = makeViewModel(mode: .offlineZeroCloud, cloudConfigured: true)
+        defer { cleanUp(suite) }
+
+        viewModel.select(mode: .onlineCloudFast)
+
+        #expect(viewModel.mode == .onlineCloudFast)
+        #expect(viewModel.errorMessage == nil)
+        // Ağ durumu henüz bilinmiyor; bilinmiyorken engellenmiyor.
+        #expect(viewModel.readiness(for: .onlineCloudFast) == .ready)
+    }
+
+    @Test("Açıkça istenen bulut kaydı erişim yokken başlamıyor ve modu değiştirmiyor")
+    func explicitCloudRequestBlockedWithoutCredentials() {
+        let (viewModel, inbox, suite) = makeViewModel(mode: .offlineZeroCloud, cloudConfigured: false)
+        defer { cleanUp(suite) }
+
+        inbox.submit(RecordingLaunchRequest(source: .siri, mode: .onlineCloudFast))
+        viewModel.consumeLaunchRequest()
+
+        #expect(viewModel.recordingIntent == nil)
+        #expect(viewModel.mode == .offlineZeroCloud)
+    }
+
+    @Test("Model yokken cihaz içi kart Model gerekli diyor")
+    func offlineReadinessWithoutModel() {
+        // Bu ortamda hiçbir Whisper modeli kurulu değil (dosya başına bak).
+        let (viewModel, _, suite) = makeViewModel(mode: .onlineCloudFast)
+        defer { cleanUp(suite) }
+
+        #expect(viewModel.readiness(for: .offlineZeroCloud) == .modelMissing)
+        #expect(!ModeReadiness.modelMissing.isReady)
+        #expect(!ModeReadiness.cloudUnavailable.isReady)
+        #expect(!ModeReadiness.noConnection.isReady)
+        #expect(ModeReadiness.installed.isReady)
+        #expect(ModeReadiness.ready.isReady)
+    }
+
+    @Test("Kayıtlı bulut modu erişim yokken geri yüklenmiyor, saklanan seçim korunuyor")
+    func savedCloudModeNotRestoredWithoutCredentials() {
+        let suite = "aura.gate.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { cleanUp(suite) }
+        defaults.set("ONLINE_CLOUD_FAST", forKey: "aura.processingMode")
+
+        func make(cloudConfigured: Bool) -> DashboardViewModel {
+            DashboardViewModel(
+                quotaManager: QuotaManager(
+                    storage: InMemoryQuotaStorage(
+                        offlineSeconds: 600, onlineSeconds: 600, bootstrapped: true
+                    )
+                ),
+                repository: InMemoryNoteRepository(),
+                launchInbox: RecordingLaunchInbox(defaults: defaults),
+                defaults: defaults,
+                cloudAvailability: { cloudConfigured }
+            )
+        }
+
+        // Erişim yok: uygulama seçilemeyen bir modda açılmamalı.
+        #expect(make(cloudConfigured: false).mode == .offlineZeroCloud)
+        // Saklanan seçim silinmedi; erişim geldiğinde kendiliğinden dönüyor.
+        #expect(defaults.string(forKey: "aura.processingMode") == "ONLINE_CLOUD_FAST")
+        #expect(make(cloudConfigured: true).mode == .onlineCloudFast)
     }
 
     // MARK: Uyarı durumu

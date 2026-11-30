@@ -50,7 +50,7 @@ public final class OnboardingViewModel {
         switch step {
         case .promise:             return String(localized: "Başlayalım")
         case .microphone:          return isMicrophoneGranted ? String(localized: "Devam") : String(localized: "Mikrofona İzin Ver")
-        case .optionalPermissions: return String(localized: "Kuruluma Bitir")
+        case .optionalPermissions: return String(localized: "Kurulumu Bitir")
         }
     }
 

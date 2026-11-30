@@ -143,23 +143,30 @@ struct NeuralModelStoreTests {
         #expect(url.scheme == "https")
     }
 
-    @Test("Beklenen boyut Hugging Face'in bildirdigi deger")
-    func expectedBytesMatchHuggingFace() {
-        // Tahmin degil: unsloth/Qwen3.5-2B-GGUF agac ucundan alindi.
-        // Bu deger indirilen dosyanin butunlugunu dogruluyor; modeli
-        // degistirirken buradaki sayiyi da HF'den yeniden almak sart.
-        #expect(OfflineModelManager.NeuralModel.expectedBytes == 1_280_835_840)
-    }
+    // Beklenen boyutun HF degeriyle esitligi NeuralSummarizerTests'te
+    // ("Model boyutu Hugging Face'in bildirdigi deger") sabitleniyor; ayni
+    // sabiti burada ikinci kez denetlemek bir sey sinamiyordu.
 
-    @Test("Model yokken kurulu sayilmiyor")
-    func missingModelIsNotReady() {
-        // CI'da model hic indirilmiyor; dogru cevap "kurulu degil".
-        #expect(!OfflineModelManager.isNeuralSummarizerReady())
-    }
+    @Test("Yalnizca TAM boyuttaki dosya kurulu sayiliyor")
+    func onlyFullSizeFileIsReady() throws {
+        // Eskiden bu test yalnizca "CI'da model yok" durumuna bakiyordu.
+        // Yol ve boyut verilebildigi icin kural artik 1,28 GB olmadan sinaniyor.
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aura-llm-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("model.gguf")
 
-    @Test("Kurulu degilken disk kullanimi sifir")
-    func diskUsageIsZeroWhenAbsent() {
-        #expect(NeuralModelInstaller.shared.diskUsageBytes() == 0)
+        // Dosya yok.
+        #expect(!OfflineModelManager.isNeuralSummarizerReady(at: file, expectedBytes: 1_000))
+
+        // Yarim kalmis indirme: dosya var ama kisa.
+        try Data(repeating: 0x41, count: 600).write(to: file)
+        #expect(!OfflineModelManager.isNeuralSummarizerReady(at: file, expectedBytes: 1_000))
+
+        // Tam boyut.
+        try Data(repeating: 0x41, count: 1_000).write(to: file)
+        #expect(OfflineModelManager.isNeuralSummarizerReady(at: file, expectedBytes: 1_000))
     }
 
     @Test("Model klasoru ASR modelleriyle ayni koke bagli")
@@ -169,12 +176,31 @@ struct NeuralModelStoreTests {
     }
 
     @Test("Noral model offline hazirligin sarti DEGIL")
-    func neuralModelIsNotRequiredForOffline() {
+    func neuralModelIsNotRequiredForOffline() throws {
         // Taze kurulumda offline modun calismasi garantisi cikarimsal
-        // ozetleyicinin bagimliliksiz olmasina dayaniyor. Bu test o garantiyi
-        // koruyor: noral model yokken de fabrika bir ozetleyici veriyor.
-        #expect(!OfflineModelManager.isNeuralSummarizerReady())
-        _ = LocalSummarizerFactory.makeDefault()
+        // ozetleyicinin bagimliliksiz olmasina dayaniyor. Eski test fabrikayi
+        // cagirip sonucuna hic bakmiyordu. Simdi: yalnizca ASR modeli kurulu,
+        // LLM klasoru yok bir kokte offline mod HAZIR sayilmali.
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("aura-offline-\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("Models", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root.deletingLastPathComponent()) }
+
+        let folder = OfflineModelManager.speechRepositoryRoot(in: root)
+            .appendingPathComponent(Variant.base.rawValue, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try OfflineModelManager.writeRegistry([
+            OfflineModelManager.Installation(
+                variant: Variant.base.rawValue,
+                folderPath: "models/argmaxinc/whisperkit-coreml/openai_whisper-base",
+                installedAt: Date(timeIntervalSince1970: 1_700_000_000),
+                sizeBytes: 1
+            )
+        ], in: root)
+
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("LLM").path))
+        #expect(OfflineModelManager.isOfflineReady(in: root))
+        #expect(OfflineModelManager.activeVariant(in: root) == .base)
     }
 
     @Test("Arka plan oturumu kimligi sabit")

@@ -134,9 +134,22 @@ public struct SharedQuotaSnapshot: Codable, Sendable, Equatable {
     public let updatedAt: Date
     /// Cihaz içi kayıt şu an mümkün mü (model kurulu ve kota var).
     ///
-    /// Widget bunu kendi hesaplayamıyor: model kurulumu uygulamanın
-    /// konteynerinde. Alan yokken düğme yalnızca kotaya bakıyordu.
+    /// BUGÜN UZANTIDA OKUNMUYOR. Widget düğmesi mod belirtmeyen bir istek
+    /// gönderiyor ve model yalnızca Zero-Cloud için şart; Kontrol Merkezi
+    /// düğmesi de koşulsuz. Model eksikse uyarıyı uygulama kendi kapısında
+    /// (`canStartRecording`) veriyor. Alan kaldırılmıyor çünkü eski anlık
+    /// görüntülerle Codable uyumu ve ileride düğmeyi modele göre çizme
+    /// ihtimali için yer tutuyor; yalnızca bu alan değiştiğinde yayıncı
+    /// widget'ları YENİLEMİYOR (bkz. `QuotaSnapshotPublisher`).
     public let offlineAvailable: Bool
+    /// Plan kovasının bir sonraki yenileneceği an (uygulamanın hesabı).
+    ///
+    /// Anlık görüntü yalnızca uygulama çalışırken yazılıyor. Bu alan yokken
+    /// kotasını bitiren kullanıcının widget'ı, dönem sınırı geçse bile
+    /// uygulama açılana kadar "Kota bitti" deyip düğmeyi kapalı tutuyordu.
+    /// Uzantı kota kuralını kopyalamıyor; yalnızca bu tarihle `isRenewalDue`
+    /// karşılaştırmasını yapıyor. `nil` → bilinmiyor (eski anlık görüntü).
+    public let nextRenewalAt: Date?
 
     public init(
         lane: QuotaLane,
@@ -145,7 +158,8 @@ public struct SharedQuotaSnapshot: Codable, Sendable, Equatable {
         onlineRemainingMinutes: Double,
         onlinePlanMinutes: Double,
         updatedAt: Date = Date(),
-        offlineAvailable: Bool = false
+        offlineAvailable: Bool = false,
+        nextRenewalAt: Date? = nil
     ) {
         self.lane = lane
         self.offlineRemainingMinutes = offlineRemainingMinutes
@@ -156,12 +170,14 @@ public struct SharedQuotaSnapshot: Codable, Sendable, Equatable {
         self.planMinutes = lane == .online ? onlinePlanMinutes : offlinePlanMinutes
         self.updatedAt = updatedAt
         self.offlineAvailable = offlineAvailable
+        self.nextRenewalAt = nextRenewalAt
     }
 
     private enum CodingKeys: String, CodingKey {
         case remainingMinutes, planMinutes, updatedAt, offlineAvailable
         case lane, offlineRemainingMinutes, offlinePlanMinutes
         case onlineRemainingMinutes, onlinePlanMinutes
+        case nextRenewalAt
     }
 
     /// Eski anlık görüntülerde alan yok; varsayılanla açılıyor ki uygulama
@@ -182,6 +198,18 @@ public struct SharedQuotaSnapshot: Codable, Sendable, Equatable {
         offlinePlanMinutes = try container.decodeIfPresent(Double.self, forKey: .offlinePlanMinutes) ?? planMinutes
         onlineRemainingMinutes = try container.decodeIfPresent(Double.self, forKey: .onlineRemainingMinutes) ?? remainingMinutes
         onlinePlanMinutes = try container.decodeIfPresent(Double.self, forKey: .onlinePlanMinutes) ?? planMinutes
+        // Yenileme tarihi sonradan eklendi; eski anlık görüntüde yok → bilinmiyor.
+        nextRenewalAt = try container.decodeIfPresent(Date.self, forKey: .nextRenewalAt)
+    }
+
+    /// Anlık görüntü yazıldıktan sonra dönem sınırı geçti mi.
+    ///
+    /// Geçtiyse gösterilen bakiye BAYAT: uygulama bir sonraki açılışta plan
+    /// kovasını yeniliyor. Widget bu durumda eski sıfırı "kota bitti" diye
+    /// göstermemeli ve kayıt düğmesini kapatmamalı.
+    public func isRenewalDue(at date: Date) -> Bool {
+        guard let nextRenewalAt else { return false }
+        return nextRenewalAt <= date
     }
 
     /// 0...1 — plan tanımsızsa dolu göstermek yerine boş gösteriyoruz ki

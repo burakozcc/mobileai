@@ -150,7 +150,7 @@ public actor WhisperKitEngine: SpeechTranscriber {
                 decodeOptions: options
             )
         } catch {
-            throw AuraError.engineFailure(String(localized: "Cihaz içi transkripsiyon başarısız: \(error.localizedDescription)"))
+            throw Self.transcriptionFailure(from: error, taskIsCancelled: Task.isCancelled)
         }
 
         progress?(0.95)
@@ -184,6 +184,23 @@ public actor WhisperKitEngine: SpeechTranscriber {
             text: joinedText,
             segments: segments,
             language: detectedLanguage
+        )
+    }
+
+    /// Transkripsiyon hatasını çağırana gidecek hataya çevirir.
+    ///
+    /// İPTAL SARMALANMIYOR. Kayıt ekranı sonucu `error is CancellationError`
+    /// ile ayırıyor; iptal `engineFailure`'a sarılırsa kullanıcının kendi
+    /// "vazgeç"i nota "Cihaz içi transkripsiyon başarısız" diye yazılıyordu.
+    /// `taskIsCancelled` ayrıca soruluyor çünkü WhisperKit iptalde kendi hata
+    /// tipini fırlatabiliyor: görev iptal edilmişse sebep ne görünürse görünsün
+    /// iptaldir. (`OfflineModelManager.install` aynı ayrımı indirmede yapıyor.)
+    static func transcriptionFailure(from error: any Error, taskIsCancelled: Bool) -> any Error {
+        if error is CancellationError || taskIsCancelled {
+            return CancellationError()
+        }
+        return AuraError.engineFailure(
+            String(localized: "Cihaz içi transkripsiyon başarısız: \(error.localizedDescription)")
         )
     }
 

@@ -3,8 +3,12 @@
 //  AuraVoice
 //
 //  Zaman damgalı transkript parçaları. WhisperKit segment bazlı çıktı verdiği
-//  için ham metni tek bloktan ayrı saklıyoruz: kullanıcı bir cümleye dokunup
-//  sesin o anına atlayabilsin ve konuşmacı ayrıştırması eklenebilsin.
+//  için ham metni tek bloktan ayrı saklıyoruz: not detayı transkripti
+//  konuşmacı etiketli, saat damgalı bloklar hâlinde gösterebilsin.
+//
+//  Uygulamada ses OYNATMA yok; zaman damgaları bugün yalnızca gösterim için.
+//  (Bu başlık eskiden "cümleye dokunup sesin o anına atla" diyordu — öyle bir
+//  özellik hiç yazılmadı.)
 //
 
 import Foundation
@@ -18,7 +22,7 @@ public struct TranscriptSegment: Identifiable, Hashable, Sendable, Codable {
     public let startSeconds: Double
     public let endSeconds: Double
     public let text: String
-    /// Konuşmacı ayrıştırma (diarization) eklendiğinde dolar: "Konuşmacı 1" vb.
+    /// Konuşmacı ayrıştırma (diarization) çalıştıysa dolar: "Konuşmacı 1" vb.
     public let speakerLabel: String?
 
     public init(

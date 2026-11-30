@@ -85,6 +85,27 @@ public final class SettingsViewModel {
 
     public var offlineReady: Bool { !installedASRVariants.isEmpty }
 
+    /// "Bulut Erişimi" satırının alt başlığı.
+    public var cloudAccessSubtitle: String {
+        Self.cloudSubtitle(route: cloudRoute, isConfigured: isCloudConfigured)
+    }
+
+    /// Satır, kullanıcının yapamayacağı bir şeye işaret etmemeli.
+    ///
+    /// Proxy tanımlı değilken rota `.userProvidedKey` ve eski metin "Kendi API
+    /// anahtarın" + "KAPALI" idi: anahtar girilecek bir yüzey bilinçli olarak
+    /// yok, yani satır var olmayan bir ayarı gösteriyordu. O durumda doğru
+    /// cümle, özelliğin bu sürümde etkin olmadığı. "Kendi API anahtarın"
+    /// yalnız anahtar GERÇEKTEN varken (geliştirme kurulumu) yazılıyor.
+    static func cloudSubtitle(route: CloudRoute, isConfigured: Bool) -> String {
+        guard route.requiresUserKeys else {
+            return String(localized: "AuraVoice hesabı")
+        }
+        return isConfigured
+            ? String(localized: "Kendi API anahtarın")
+            : String(localized: "Bu sürümde etkin değil")
+    }
+
     public func refresh() async {
         microphone = Self.map(AVAudioApplication.shared.recordPermission)
         calendar = Self.map(EKEventStore.authorizationStatus(for: .event))
@@ -104,13 +125,10 @@ public final class SettingsViewModel {
         }
 
         cloudRoute = .makeDefault()
-        switch cloudRoute {
-        case .proxy:
-            isCloudConfigured = credentialStore.sessionToken() != nil
-        case .userProvidedKey:
-            isCloudConfigured = credentialStore.key(for: .anthropic) != nil
-                && credentialStore.key(for: .groq) != nil
-        }
+        // Kural tek yerde (`CloudAvailability`): Dashboard'daki kayıt kapısı da
+        // aynı soruyu soruyor. Burada ayrı bir kopyası dururken iki ekran aynı
+        // anda "KAPALI" ve "Hazır" diyebiliyordu.
+        isCloudConfigured = CloudAvailability.isConfigured(route: cloudRoute, store: credentialStore)
 
         // Proxy yapılandırılmamışsa kurucu nil dönüyor ve yüzey hiç yok.
         if let provisioner = ProxyEnterpriseProvisioner(route: cloudRoute, store: credentialStore) {
@@ -210,6 +228,7 @@ public struct SettingsView: View {
     @State private var showAudioDiscardConfirm = false
 
     @State private var viewModel = SettingsViewModel()
+    @Environment(\.scenePhase) private var scenePhase
 
     public init() {}
 
@@ -233,9 +252,20 @@ public struct SettingsView: View {
             }
             .navigationTitle("Ayarlar")
             .navigationBarTitleDisplayMode(.large)
+            // KÖK İÇERİĞE bağlı, `NavigationStack`e değil. Yığına bağlı `.task`
+            // yalnız sekme ilk göründüğünde çalışıyordu: model indirme ya da
+            // bilet ekranına girip geri dönmek yığını yeniden göstermediği için
+            // modeli indiren kullanıcı sekme değiştirene kadar "EKSİK" ve eski
+            // depolama rakamlarını görüyordu. Kök içerik ise alt ekrandan her
+            // dönüşte yeniden beliriyor.
+            .onAppear { Task { await viewModel.refresh() } }
         }
         .tint(AuraTheme.primary)
-        .task { await viewModel.refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            // İzinler sistem Ayarları'nda değişiyor; oradan dönen kullanıcı
+            // eski "Reddedildi" etiketini görmesin.
+            if phase == .active { Task { await viewModel.refresh() } }
+        }
         .alert(
             "Bilgi",
             isPresented: Binding(
@@ -313,9 +343,7 @@ public struct SettingsView: View {
                     icon: viewModel.isCloudConfigured ? "cloud.fill" : "cloud",
                     iconTint: viewModel.isCloudConfigured ? AuraTheme.secondary : AuraTheme.onSurfaceVariant,
                     title: String(localized: "Bulut Erişimi"),
-                    subtitle: viewModel.cloudRoute.requiresUserKeys
-                        ? String(localized: "Kendi API anahtarın")
-                        : String(localized: "AuraVoice hesabı")
+                    subtitle: viewModel.cloudAccessSubtitle
                 ) {
                     statusPill(
                         text: viewModel.isCloudConfigured ? String(localized: "BAĞLI") : String(localized: "KAPALI"),

@@ -55,6 +55,8 @@ public actor LlamaTextGenerator: TextGenerator {
         /// Bağlam penceresi. 4096, 1.400 token'lık parça + talimat + üretim
         /// için rahat; büyütmek KV önbelleğini doğrusal büyütüyor.
         public var contextTokens: UInt32 = 4_096
+        /// Tek `llama_decode` çağrısına verilebilecek azami jeton (`n_batch`).
+        /// İstem bundan uzunsa dilimlenerek veriliyor (bkz. `batchRanges`).
         public var batchTokens: UInt32 = 512
         /// Negatif = tüm katmanlar GPU'da. Simülatörde Metal yok, orada
         /// sessizce CPU'ya düşüyor.
@@ -92,6 +94,19 @@ public actor LlamaTextGenerator: TextGenerator {
 
 
         """
+    }
+
+    /// `count` jetonluk istemin `llama_decode`'a verileceği ardışık dilimler.
+    ///
+    /// Saf fonksiyon ve ayrı duruyor çünkü bu sınır süreci düşüren bir
+    /// assert'e dayanıyor ve gerçek model CI'da hiç koşmuyor: dilimlerin
+    /// `batchSize`'ı aşmadığını ve jeton atlamadığını modelsiz sınamanın tek
+    /// yolu bu.
+    static func batchRanges(count: Int, batchSize: Int) -> [Range<Int>] {
+        guard count > 0, batchSize > 0 else { return [] }
+        return stride(from: 0, to: count, by: batchSize).map { start in
+            start..<min(start + batchSize, count)
+        }
     }
 
     // MARK: Durum
@@ -175,8 +190,28 @@ public actor LlamaTextGenerator: TextGenerator {
         defer { promptBuffer.deallocate() }
         _ = promptBuffer.update(fromContentsOf: tokens)
 
-        guard llama_decode(handles.context, llama_batch_get_one(promptBuffer.baseAddress, Int32(tokens.count))) == 0 else {
+        guard let promptBase = promptBuffer.baseAddress else {
             throw AuraError.engineFailure(String(localized: "İstem işlenemedi."))
+        }
+
+        // İSTEM DİLİMLERLE VERİLİYOR. Tek çağrıda verilen jeton sayısı
+        // `n_batch`'i aşarsa llama.cpp hata DÖNDÜRMÜYOR, `GGML_ASSERT` ile
+        // süreci düşürüyor (llama_context::decode). Swift'teki "hata olursa
+        // çıkarımsala düş" yedeği abort'u yakalayamaz; map istemi ~1.400
+        // jeton olduğu için birkaç dakikayı geçen her kayıt uygulamayı
+        // öldürürdü. Konumlar dilimler arasında kendiliğinden sürüyor:
+        // `llama_batch_get_one` konum vermiyor, bağlam kaldığı yerden sayıyor
+        // (aşağıdaki tek jetonluk üretim adımları da buna dayanıyor).
+        let batchSize = max(1, Int(configuration.batchTokens))
+        for range in Self.batchRanges(count: tokens.count, batchSize: batchSize) {
+            // 3.500 jetonluk bir istem saniyeler sürebilir; kullanıcı
+            // vazgeçtiyse kalan dilimleri işlemeye gerek yok.
+            try Task.checkCancellation()
+
+            let slice = llama_batch_get_one(promptBase + range.lowerBound, Int32(range.count))
+            guard llama_decode(handles.context, slice) == 0 else {
+                throw AuraError.engineFailure(String(localized: "İstem işlenemedi."))
+            }
         }
 
         let stepBuffer = UnsafeMutableBufferPointer<llama_token>.allocate(capacity: 1)

@@ -163,12 +163,13 @@ public struct LocalSubscriptionProvider: SubscriptionProvider {
                         id: "cloud",
                         text: String(localized: "Aylık \(Int(Self.freeOnlineMinutes)) dakika bulut işleme"),
                         detail: String(localized: "Bu ay toplam \(Int(usedMinutes.rounded())) dk işledin")
-                    ),
-                    PlanFeature(
-                        id: "export",
-                        text: String(localized: "Gelişmiş dışa aktarma"),
-                        isIncluded: false
                     )
+                    // "Gelişmiş dışa aktarma" maddesi KALDIRILDI (iki plandan
+                    // da). Uygulamada PDF/SRT/TXT üreten tek satır kod yok; tek
+                    // paylaşım yolu not detayındaki düz metin paylaşımı ve o da
+                    // plana bağlı değil. Var olmayan bir özelliği ücretli planın
+                    // gerekçesi diye listelemek yanıltıcıydı. Özellik yazıldığı
+                    // gün madde geri gelir, önce değil.
                 ],
                 isPurchasable: false
             ),
@@ -191,8 +192,7 @@ public struct LocalSubscriptionProvider: SubscriptionProvider {
                         text: String(localized: "Aylık \(Int(Self.proOnlineMinutes)) dakika bulut işleme"),
                         detail: String(localized: "Yüksek doğruluklu bulut transkripsiyonu"),
                         isHighlighted: true
-                    ),
-                    PlanFeature(id: "export", text: String(localized: "Gelişmiş dışa aktarma (PDF, SRT, TXT)"))
+                    )
                 ],
                 isRecommended: true
             )

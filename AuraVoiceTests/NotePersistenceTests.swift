@@ -15,6 +15,28 @@ import Foundation
 import SwiftData
 @testable import AuraVoice
 
+// MARK: - Yalıtım
+
+/// Kendi geçici ses dizini olan, ortak "aktif kayıt" işaretine bakmayan depo.
+///
+/// Bu dosyadaki paketler eskiden GERÇEK `Documents/Recordings` dizinini ve
+/// App Group'taki ortak işareti kullanıyordu. Swift Testing paketleri paralel
+/// koşturduğu için birinin temizliği diğerinin dosyasını siliyor, biri
+/// diğerinin işaretini eziyordu — kodla ilgisi olmayan kırmızı CI.
+private func makeIsolatedManager(
+    activeRecording: @escaping @Sendable () -> String? = { nil }
+) async throws -> (manager: DatabaseManager, directory: URL) {
+    let manager = DatabaseManager(modelContainer: try AuraModelContainer.inMemory())
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("NotePersistence-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    await manager.useIsolatedEnvironment(
+        recordingsDirectory: directory,
+        activeRecording: activeRecording
+    )
+    return (manager, directory)
+}
+
 // MARK: - İşleme durumu
 
 @Suite("Not işleme durumu")
@@ -138,17 +160,15 @@ struct NoteStatePersistenceTests {
 
     @Test("Bekleyen notun sesi yetim sayılmıyor")
     func pendingNoteProtectsItsAudio() async throws {
-        let manager = try makeManager()
-        let directory = DatabaseManager.recordingsDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (manager, directory) = try await makeIsolatedManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
 
         let fileName = "rec_pending_\(UUID().uuidString).wav"
         let url = directory.appendingPathComponent(fileName)
         try Data([0x52, 0x49, 0x46, 0x46]).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
 
         _ = try await manager.insert(pendingNote(fileName: fileName))
-        _ = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true)
+        _ = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true, minimumAge: 0)
 
         // İşleme henüz bitmedi ama not var: dosya durmalı.
         #expect(FileManager.default.fileExists(atPath: url.path))
@@ -159,23 +179,19 @@ struct NoteStatePersistenceTests {
         // Widget/Siri yolunda kayıt, açılıştaki temizlikten birkaç yüz ms
         // sonra başlıyor. Dosya kayıt başlar başlamaz oluşuyor, notu ise ancak
         // kayıt bitince yazılıyor — aradaki pencerede temizlik onu siliyordu.
-        let manager = try makeManager()
-        let directory = DatabaseManager.recordingsDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-
         let fileName = "rec_active_\(UUID().uuidString).wav"
+        let (manager, directory) = try await makeIsolatedManager(activeRecording: { fileName })
+        defer { try? FileManager.default.removeItem(at: directory) }
+
         let url = directory.appendingPathComponent(fileName)
         try Data([0x52, 0x49, 0x46, 0x46]).write(to: url)
-        defer {
-            AudioRecorderService.clearActive()
-            try? FileManager.default.removeItem(at: url)
-        }
 
-        AudioRecorderService.markActive(url)
-        _ = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true)
+        // Veritabanı boş olsaydı boş-store koruması dosyayı zaten kurtarırdı;
+        // korumanın "aktif kayıt" kuralından geldiğini görmek için bir not var.
+        _ = try await manager.insert(pendingNote(fileName: "rec_baska.wav"))
+        _ = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true, minimumAge: 0)
 
         #expect(FileManager.default.fileExists(atPath: url.path))
-        #expect(AudioRecorderService.activeRecordingFileName() == fileName)
     }
 
     @Test("Bellek içi konteynerde temizlik hiç çalışmıyor")
@@ -184,16 +200,14 @@ struct NoteStatePersistenceTests {
         // dosya yetim görünüyor. Koruma olmasaydı tek bir açılış kullanıcının
         // bütün kayıtlarını silerdi. (Diğer testler `allowEphemeralStore: true`
         // ile temizlik mantığının kendisini sınıyor; bu test korumayı sınıyor.)
-        let manager = try makeManager()
-        let directory = DatabaseManager.recordingsDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (manager, directory) = try await makeIsolatedManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
 
         let url = directory.appendingPathComponent("rec_guard_\(UUID().uuidString).wav")
         try Data([0x52, 0x49, 0x46, 0x46]).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await manager.insert(pendingNote(fileName: "rec_baska.wav"))
 
-        AudioRecorderService.clearActive()
-        let removed = try await manager.pruneOrphanedRecordings()
+        let removed = try await manager.pruneOrphanedRecordings(minimumAge: 0)
 
         #expect(removed == 0)
         #expect(FileManager.default.fileExists(atPath: url.path))
@@ -201,17 +215,16 @@ struct NoteStatePersistenceTests {
 
     @Test("Gerçek yetim dosya hâlâ siliniyor")
     func genuineOrphanIsStillRemoved() async throws {
-        let manager = try makeManager()
-        let directory = DatabaseManager.recordingsDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let (manager, directory) = try await makeIsolatedManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
 
         let url = directory.appendingPathComponent("rec_orphan_\(UUID().uuidString).wav")
         try Data([0x52, 0x49, 0x46, 0x46]).write(to: url)
-        defer { try? FileManager.default.removeItem(at: url) }
+        _ = try await manager.insert(pendingNote(fileName: "rec_baska.wav"))
 
-        AudioRecorderService.clearActive()
-        _ = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true)
+        let removed = try await manager.pruneOrphanedRecordings(allowEphemeralStore: true, minimumAge: 0)
 
+        #expect(removed == 1)
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 }
@@ -291,13 +304,7 @@ struct InterruptedProcessingTests {
 @Suite("Ses silme", .serialized)
 struct DiscardProcessedAudioTests {
 
-    private func makeManager() throws -> DatabaseManager {
-        DatabaseManager(modelContainer: try AuraModelContainer.inMemory())
-    }
-
-    private func makeAudio(_ name: String) throws -> URL {
-        let directory = DatabaseManager.recordingsDirectory
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    private func makeAudio(_ name: String, in directory: URL) throws -> URL {
         let url = directory.appendingPathComponent(name)
         try Data(repeating: 0x41, count: 4_096).write(to: url)
         return url
@@ -318,10 +325,10 @@ struct DiscardProcessedAudioTests {
 
     @Test("İşlenmiş kaydın sesi siliniyor, notu kalıyor")
     func removesAudioKeepsNote() async throws {
-        let manager = try makeManager()
+        let (manager, directory) = try await makeIsolatedManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let name = "rec_ready_\(UUID().uuidString).wav"
-        let url = try makeAudio(name)
-        defer { try? FileManager.default.removeItem(at: url) }
+        let url = try makeAudio(name, in: directory)
 
         _ = try await manager.insert(note(state: .ready, fileName: name))
         let result = try await manager.discardProcessedAudio()
@@ -343,10 +350,10 @@ struct DiscardProcessedAudioTests {
     ])
     func keepsAudioForPendingNotes(state: NoteProcessingState) async throws {
         // Bu notlar için ses, tekrar denemenin TEK girdisi.
-        let manager = try makeManager()
+        let (manager, directory) = try await makeIsolatedManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let name = "rec_pending_\(UUID().uuidString).wav"
-        let url = try makeAudio(name)
-        defer { try? FileManager.default.removeItem(at: url) }
+        let url = try makeAudio(name, in: directory)
 
         _ = try await manager.insert(note(state: state, fileName: name))
         let result = try await manager.discardProcessedAudio()
@@ -358,16 +365,12 @@ struct DiscardProcessedAudioTests {
 
     @Test("Yazılmakta olan dosyaya dokunulmuyor")
     func skipsActiveRecording() async throws {
-        let manager = try makeManager()
         let name = "rec_active_\(UUID().uuidString).wav"
-        let url = try makeAudio(name)
-        defer {
-            AudioRecorderService.clearActive()
-            try? FileManager.default.removeItem(at: url)
-        }
+        let (manager, directory) = try await makeIsolatedManager(activeRecording: { name })
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = try makeAudio(name, in: directory)
 
         _ = try await manager.insert(note(state: .ready, fileName: name))
-        AudioRecorderService.markActive(url)
 
         #expect(try await manager.discardProcessedAudio().removedFiles == 0)
         #expect(FileManager.default.fileExists(atPath: url.path))
@@ -375,7 +378,8 @@ struct DiscardProcessedAudioTests {
 
     @Test("Silinecek ses yoksa iş yapılmıyor")
     func noOpWhenNothingToRemove() async throws {
-        let manager = try makeManager()
+        let (manager, directory) = try await makeIsolatedManager()
+        defer { try? FileManager.default.removeItem(at: directory) }
         let result = try await manager.discardProcessedAudio()
         #expect(result.removedFiles == 0)
         #expect(result.freedBytes == 0)

@@ -109,56 +109,56 @@
         }
       }
     },
-    "%@ erişimi yapılandırılmamış. Ayarlar'dan oturum aç veya offline moda geç.": {
-      "comment": "Hata metni. `case cloudCredentialsMissing(provider: String)` (satir 209) -> %@. Anahtar belirtecle basliyor; cumle basi buyuk harf kurali olan dillerde ve ar'da konum degisebilir, cevirmen %@'yi tasiyabilmeli.",
+    "%@ erişimi yapılandırılmamış. Bulut işleme şu an kullanılamıyor; Offline modu kullanabilirsin.": {
+      "comment": "Error text. `case cloudCredentialsMissing(provider: String)` -> %@ = provider name (groq, anthropic, AuraVoice). There is no sign-in screen in Settings, so it must not point to one. The translator may move %@ to wherever the sentence needs it.",
       "extractionState": "manual",
       "localizations": {
         "ar": {
           "stringUnit": {
             "state": "translated",
-            "value": "لم يتم إعداد الوصول إلى %@. سجّل الدخول من الإعدادات أو انتقل إلى الوضع دون اتصال."
+            "value": "لم يتم إعداد الوصول إلى %@. المعالجة السحابية غير متاحة حاليًا؛ يمكنك استخدام الوضع دون اتصال."
           }
         },
         "bn": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ অ্যাক্সেস কনফিগার করা হয়নি। সেটিংস থেকে সাইন ইন করুন বা অফলাইন মোডে যান।"
+            "value": "%@ অ্যাক্সেস কনফিগার করা হয়নি। ক্লাউড প্রসেসিং এখন উপলভ্য নয়; আপনি অফলাইন মোড ব্যবহার করতে পারেন।"
           }
         },
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ access isn't set up. Sign in from Settings or switch to Offline mode."
+            "value": "%@ access isn't set up. Cloud processing isn't available right now; you can use Offline mode."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "El acceso a %@ no está configurado. Inicia sesión desde Ajustes o cambia al modo sin conexión."
+            "value": "El acceso a %@ no está configurado. El procesamiento en la nube no está disponible por ahora; puedes usar el modo sin conexión."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "L’accès à %@ n’est pas configuré. Connectez-vous depuis Réglages ou passez en mode hors ligne."
+            "value": "L’accès à %@ n’est pas configuré. Le traitement dans le cloud n’est pas disponible pour le moment ; vous pouvez utiliser le mode hors ligne."
           }
         },
         "hi": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ का ऐक्सेस कॉन्फ़िगर नहीं है। सेटिंग्ज़ से साइन इन करें या ऑफ़लाइन मोड पर जाएँ।"
+            "value": "%@ का ऐक्सेस कॉन्फ़िगर नहीं है। क्लाउड प्रोसेसिंग अभी उपलब्ध नहीं है; आप ऑफ़लाइन मोड इस्तेमाल कर सकते हैं।"
           }
         },
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ erişimi yapılandırılmamış. Ayarlar'dan oturum aç veya offline moda geç."
+            "value": "%@ erişimi yapılandırılmamış. Bulut işleme şu an kullanılamıyor; Offline modu kullanabilirsin."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 访问尚未配置。请在“设置”中登录，或切换到离线模式。"
+            "value": "%@ 访问尚未配置。云端处理目前不可用；你可以使用离线模式。"
           }
         }
       }
@@ -2365,6 +2365,60 @@
         }
       }
     },
+    "AYARLARI AÇ": {
+      "comment": "Panel: reddedilmiş izin için sistem Ayarları'nı açan düğme (büyük harf etiket).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فتح الإعدادات"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সেটিংস খুলুন"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OPEN SETTINGS"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ABRIR AJUSTES"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "OUVRIR LES RÉGLAGES"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सेटिंग्ज़ खोलें"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AYARLARI AÇ"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置"
+          }
+        }
+      }
+    },
     "Abonelik altyapısı henüz bağlanmadı.": {
       "comment": "Geri yukleme denendiginde cikan uyari govdesi",
       "extractionState": "manual",
@@ -3661,6 +3715,60 @@
         }
       }
     },
+    "Ayarları aç": {
+      "comment": "Kayıt ekranı: mikrofon izni reddedildiğinde sistem Ayarlar uygulamasını açan düğme (büyük harfe çevrilerek gösterilir).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "فتح الإعدادات"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সেটিংস খুলুন"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open Settings"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abrir Ajustes"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvrir Réglages"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सेटिंग्ज़ खोलें"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ayarları aç"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开设置"
+          }
+        }
+      }
+    },
     "Aylık %lld dakika bulut işleme": {
       "comment": "Plan ozellik satiri. Sayi yerlestiriliyor.",
       "extractionState": "manual",
@@ -4579,6 +4687,60 @@
         }
       }
     },
+    "Bildirimler kapalı; toplantı öncesi hatırlatma gönderilmiyor.": {
+      "comment": "Panel, toplantılar bölümü: takvim izni var ama bildirim izni yok.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الإشعارات متوقفة؛ لا تُرسل تذكيرات قبل الاجتماعات."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "বিজ্ঞপ্তি বন্ধ; মিটিংয়ের আগে রিমাইন্ডার পাঠানো হচ্ছে না।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Notifications are off; no reminders are sent before meetings."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Las notificaciones están desactivadas; no se envían recordatorios antes de las reuniones."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Les notifications sont désactivées ; aucun rappel n’est envoyé avant les réunions."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "नोटिफ़िकेशन बंद हैं; मीटिंग से पहले रिमाइंडर नहीं भेजे जा रहे।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bildirimler kapalı; toplantı öncesi hatırlatma gönderilmiyor."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通知已关闭，会议开始前不会发送提醒。"
+          }
+        }
+      }
+    },
     "Bilet biçimi bu sürüm tarafından desteklenmiyor. Uygulamayı güncelleyin.": {
       "comment": "Hata metni. USLUP TUTARSIZLIGI: uygulamadaki tek 'siz' hitabi ('güncelleyin'); diger tum metinler 'sen' diyor ('dene', 'indir', 'geçebilirsin'). Kaynak Turkce duzeltilmeden cevrilirse tutarsizlik 7 dile kopyalanir.",
       "extractionState": "manual",
@@ -4845,6 +5007,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "分钟券未被接受。"
+          }
+        }
+      }
+    },
+    "Bilet kaydı güvenli depodan okunamadı, dakikalar eklenmedi.": {
+      "comment": "Hata metni: bilet defteri Keychain'den okunamadı ya da çözülemedi, bu yüzden bozdurma reddedildi.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذرت قراءة سجل التذاكر من المخزن الآمن، ولم تُضَف الدقائق."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সুরক্ষিত স্টোরেজ থেকে টিকিটের রেকর্ড পড়া যায়নি, মিনিট যোগ হয়নি।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The ticket record couldn't be read from secure storage, so no minutes were added."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido leer el registro de cupones del almacenamiento seguro, no se han añadido los minutos."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de lire le registre des tickets dans le stockage sécurisé, les minutes n’ont pas été ajoutées."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सुरक्षित स्टोरेज से टिकट रिकॉर्ड पढ़ा नहीं जा सका, मिनट नहीं जुड़े।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bilet kaydı güvenli depodan okunamadı, dakikalar eklenmedi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法从安全存储读取分钟券记录，分钟数未增加。"
           }
         }
       }
@@ -5443,6 +5659,60 @@
         }
       }
     },
+    "Bu cihazın belleği Gelişmiş Özetleyici için yetersiz; en az 6 GB bellek gerekir.": {
+      "comment": "Error shown when the user tries to download the on-device neural summarizer model on a device with less than 6 GB of RAM. 'Gelişmiş Özetleyici' is the feature name used in the model download screen.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ذاكرة هذا الجهاز غير كافية للتلخيص المتقدم؛ يلزم 6 GB على الأقل."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "উন্নত সারাংশ মডেলের জন্য এই ডিভাইসের মেমরি যথেষ্ট নয়; অন্তত 6 GB লাগবে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This device doesn't have enough memory for the Advanced Summarizer; at least 6 GB is required."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Este dispositivo no tiene memoria suficiente para el Resumen avanzado; se necesitan al menos 6 GB."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet appareil n’a pas assez de mémoire pour le Résumé avancé ; au moins 6 Go sont nécessaires."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस डिवाइस की मेमोरी एडवांस्ड सारांश मॉडल के लिए काफ़ी नहीं है; कम से कम 6 GB चाहिए।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu cihazın belleği Gelişmiş Özetleyici için yetersiz; en az 6 GB bellek gerekir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此设备内存不足，无法使用高级摘要模型；至少需要 6 GB。"
+          }
+        }
+      }
+    },
     "Bu dakika bileti başka bir cihaz için düzenlenmiş.": {
       "comment": "Hata metni.",
       "extractionState": "manual",
@@ -5551,6 +5821,60 @@
         }
       }
     },
+    "Bu ekrandan çıkabilirsin; uygulama açık kaldıkça işleme sürer.": {
+      "comment": "Note detail hint shown during reprocessing.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يمكنك مغادرة هذه الشاشة؛ تستمر المعالجة ما دام التطبيق مفتوحًا."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "আপনি এই স্ক্রিন থেকে বেরিয়ে যেতে পারেন; অ্যাপ খোলা থাকা পর্যন্ত প্রসেসিং চলবে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You can leave this screen; processing continues as long as the app stays open."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Puedes salir de esta pantalla; el procesamiento continúa mientras la app siga abierta."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous pouvez quitter cet écran ; le traitement se poursuit tant que l'app reste ouverte."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आप यह स्क्रीन छोड़ सकते हैं; ऐप खुला रहने तक प्रोसेसिंग जारी रहेगी।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu ekrandan çıkabilirsin; uygulama açık kaldıkça işleme sürer."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你可以离开此页面；只要应用保持打开，处理就会继续。"
+          }
+        }
+      }
+    },
     "Bu hesap kurumsal anahtar yönetmeye yetkili değil.": {
       "comment": "Yetkisiz hesapta gösterilen bilgilendirme kartı",
       "extractionState": "manual",
@@ -5601,6 +5925,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "此账户无权管理企业密钥。"
+          }
+        }
+      }
+    },
+    "Bu kaydın ses dosyası bulunamadı, bu yüzden yeniden işlenemiyor. Notu listede basılı tutup silebilirsin.": {
+      "comment": "Note detail status card for a failed note whose audio file is missing (no retry button).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر العثور على ملف الصوت لهذا التسجيل، لذا لا يمكن إعادة معالجته. يمكنك حذف الملاحظة بالضغط عليها مطولًا في القائمة."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই রেকর্ডিংয়ের অডিও ফাইলটি পাওয়া যায়নি, তাই এটি আবার প্রসেস করা যাবে না। তালিকায় নোটটি চেপে ধরে আপনি এটি মুছে ফেলতে পারেন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This recording's audio file couldn't be found, so it can't be reprocessed. You can delete the note by long-pressing it in the list."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se encontró el archivo de audio de esta grabación, así que no se puede volver a procesar. Puedes eliminar la nota manteniéndola pulsada en la lista."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le fichier audio de cet enregistrement est introuvable, il ne peut donc pas être retraité. Vous pouvez supprimer la note en appuyant longuement dessus dans la liste."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस रिकॉर्डिंग की ऑडियो फ़ाइल नहीं मिली, इसलिए इसे दोबारा प्रोसेस नहीं किया जा सकता। आप सूची में नोट को देर तक दबाकर हटा सकते हैं।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu kaydın ses dosyası bulunamadı, bu yüzden yeniden işlenemiyor. Notu listede basılı tutup silebilirsin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "找不到这条录音的音频文件，因此无法重新处理。你可以在列表中长按该笔记将其删除。"
           }
         }
       }
@@ -5767,6 +6145,168 @@
         }
       }
     },
+    "Bu kayıt şu anda işleniyor. İşleme yarıda kaldıysa uygulama bir sonraki açılışında kaydı tekrar denenebilir hâle getirir.": {
+      "comment": "Note detail status card for a note whose processing is still in progress (no retry button shown).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تتم معالجة هذا التسجيل الآن. إذا انقطعت المعالجة، فسيتيح التطبيق إعادة المحاولة عند فتحه في المرة القادمة."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই রেকর্ডিংটি এখন প্রসেস হচ্ছে। প্রসেসিং মাঝপথে থেমে গিয়ে থাকলে, অ্যাপটি পরের বার খোলার সময় এটি আবার চেষ্টা করার উপযোগী করে দেবে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This recording is being processed right now. If processing was interrupted, the app will make the recording available to retry the next time it opens."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta grabación se está procesando ahora. Si el procesamiento se interrumpió, la app permitirá reintentarlo la próxima vez que se abra."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cet enregistrement est en cours de traitement. Si le traitement a été interrompu, l'app permettra de le réessayer à sa prochaine ouverture."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह रिकॉर्डिंग अभी प्रोसेस हो रही है। अगर प्रोसेसिंग बीच में रुक गई थी, तो अगली बार खुलने पर ऐप इसे दोबारा आज़माने लायक बना देगा।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu kayıt şu anda işleniyor. İşleme yarıda kaldıysa uygulama bir sonraki açılışında kaydı tekrar denenebilir hâle getirir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这条录音正在处理中。如果处理被中断，应用下次打开时会让它可以重试。"
+          }
+        }
+      }
+    },
+    "Bu not silinmiş; değişiklik kaydedilemedi.": {
+      "comment": "Note detail alert: a task was toggled but the note had been deleted in the meantime.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم حذف هذه الملاحظة؛ تعذّر حفظ التغيير."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই নোটটি মুছে ফেলা হয়েছে; পরিবর্তন সংরক্ষণ করা যায়নি।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note has been deleted; the change couldn't be saved."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota se eliminó; no se pudo guardar el cambio."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette note a été supprimée ; la modification n'a pas pu être enregistrée."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह नोट हटा दिया गया है; बदलाव सहेजा नहीं जा सका।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu not silinmiş; değişiklik kaydedilemedi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此笔记已被删除；无法保存更改。"
+          }
+        }
+      }
+    },
+    "Bu not silinmiş; yeniden işlenemedi.": {
+      "comment": "Note detail alert: reprocessing was requested but the note had been deleted.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم حذف هذه الملاحظة؛ تعذّرت إعادة معالجتها."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই নোটটি মুছে ফেলা হয়েছে; আবার প্রসেস করা যায়নি।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This note has been deleted; it couldn't be reprocessed."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Esta nota se eliminó; no se pudo volver a procesar."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cette note a été supprimée ; elle n'a pas pu être retraitée."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "यह नोट हटा दिया गया है; इसे दोबारा प्रोसेस नहीं किया जा सका।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu not silinmiş; yeniden işlenemedi."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此笔记已被删除；无法重新处理。"
+          }
+        }
+      }
+    },
     "Bu sürümde bilet doğrulama anahtarı tanımlı değil, dolayısıyla özellik kapalı.": {
       "comment": "Info.plist'te açık anahtar yokken gösterilen bilgilendirme kartı",
       "extractionState": "manual",
@@ -5817,6 +6357,114 @@
           "stringUnit": {
             "state": "translated",
             "value": "此版本未定义分钟券验证密钥，因此该功能已关闭。"
+          }
+        }
+      }
+    },
+    "Bu sürümde etkin değil": {
+      "comment": "Ayarlar, Bulut Erişimi satırının alt başlığı: bu derlemede bulut işleme yapılamıyor.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "غير متاح في هذا الإصدار"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই সংস্করণে উপলব্ধ নয়"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not available in this version"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No disponible en esta versión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non disponible dans cette version"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस संस्करण में उपलब्ध नहीं"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu sürümde etkin değil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本中不可用"
+          }
+        }
+      }
+    },
+    "Bu sürümde yok": {
+      "comment": "Panel, Bulut mod kartındaki kısa durum çipi: bulut işleme bu derlemede yok.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "غير متوفر في هذا الإصدار"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই সংস্করণে নেই"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not in this version"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No en esta versión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas dans cette version"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस संस्करण में नहीं"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bu sürümde yok"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本暂无"
           }
         }
       }
@@ -5983,6 +6631,60 @@
         }
       }
     },
+    "Bulut dakikan bitti. Offline mod bu kotadan bağımsız çalışır.": {
+      "comment": "Error text. `case cloudQuotaExhausted`: the server returned HTTP 402 'cloud minutes are used up'. Do not suggest buying or adding minutes (that flow is not connected yet).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "نفدت دقائقك السحابية. الوضع دون اتصال لا يستخدم هذه الحصة."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "আপনার ক্লাউড মিনিট শেষ হয়ে গেছে। অফলাইন মোড এই কোটা ব্যবহার করে না।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "You're out of cloud minutes. Offline mode doesn't use this quota."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Te has quedado sin minutos en la nube. El modo sin conexión no usa esta cuota."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Vous n’avez plus de minutes cloud. Le mode hors ligne n’utilise pas ce quota."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "आपके क्लाउड मिनट खत्म हो गए हैं। ऑफ़लाइन मोड इस कोटा का इस्तेमाल नहीं करता।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bulut dakikan bitti. Offline mod bu kotadan bağımsız çalışır."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "你的云端分钟数已用完。离线模式不占用此额度。"
+          }
+        }
+      }
+    },
     "Bulut dakikan yetmiyor. Gerekli: %@, kalan: %@. Cihaz içi modda kaydı sürdürebilirsin.": {
       "comment": "AuraError.insufficientQuota — bulut havuzu. Iki belirtec de %@ (AuraFormatSeconds.minutes String donuyor); sira degisecekse %1$@/%2$@ kullanilmali.",
       "extractionState": "manual",
@@ -6033,6 +6735,168 @@
           "stringUnit": {
             "state": "translated",
             "value": "云端分钟数不足。需要：%@，剩余：%@。你可以在设备端模式下继续录音。"
+          }
+        }
+      }
+    },
+    "Bulut işleme bu sürümde etkin değil": {
+      "comment": "Panel, kayıt düğmesinin VoiceOver etiketi: bulut modu seçili ama bulut işleme yok.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المعالجة السحابية غير متاحة في هذا الإصدار"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই সংস্করণে ক্লাউড প্রক্রিয়াকরণ উপলব্ধ নয়"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud processing is not available in this version"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El procesamiento en la nube no está disponible en esta versión"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le traitement dans le cloud n’est pas disponible dans cette version"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस संस्करण में क्लाउड प्रोसेसिंग उपलब्ध नहीं है"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bulut işleme bu sürümde etkin değil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本暂不支持云端处理"
+          }
+        }
+      }
+    },
+    "Bulut işleme bu sürümde etkin değil. Kayıtlarını cihaz içi modda işleyebilirsin.": {
+      "comment": "Panel uyarısı: bulut modu seçilmek ya da bulutla kayıt başlatılmak istendiğinde, bulut erişimi yokken.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المعالجة السحابية غير متاحة في هذا الإصدار. يمكنك معالجة تسجيلاتك في وضع المعالجة على الجهاز."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এই সংস্করণে ক্লাউড প্রক্রিয়াকরণ উপলব্ধ নয়। আপনি আপনার রেকর্ডিংগুলো অন-ডিভাইস মোডে প্রক্রিয়া করতে পারেন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud processing is not available in this version. You can process your recordings in on-device mode."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El procesamiento en la nube no está disponible en esta versión. Puedes procesar tus grabaciones en el modo en el dispositivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le traitement dans le cloud n’est pas disponible dans cette version. Vous pouvez traiter vos enregistrements en mode sur l’appareil."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "इस संस्करण में क्लाउड प्रोसेसिंग उपलब्ध नहीं है। आप अपनी रिकॉर्डिंग ऑन-डिवाइस मोड में प्रोसेस कर सकते हैं।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bulut işleme bu sürümde etkin değil. Kayıtlarını cihaz içi modda işleyebilirsin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "此版本暂不支持云端处理。你可以在设备端模式下处理录音。"
+          }
+        }
+      }
+    },
+    "Bulut işleme tamamlanamadı, bu özet cihaz içinde üretildi. Ses buluta gönderilmiş olabilir.": {
+      "comment": "Persistent 'Not' section written into the summary body when the router falls back to the on-device engine AFTER the cloud was tried (429, 5xx, timeout, failure of the second part). Makes no privacy claim: the audio may already have reached the provider.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذّر إكمال المعالجة السحابية، لذا أُنشئ هذا الملخص على الجهاز. ربما أُرسل الصوت إلى السحابة."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ক্লাউড প্রসেসিং সম্পূর্ণ করা যায়নি, তাই এই সারাংশ ডিভাইসে তৈরি হয়েছে। অডিও হয়তো ক্লাউডে পাঠানো হয়েছে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Cloud processing couldn't be completed, so this summary was created on the device. The audio may have been sent to the cloud."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se pudo completar el procesamiento en la nube; este resumen se generó en el dispositivo. Es posible que el audio se haya enviado a la nube."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le traitement dans le cloud n’a pas pu aboutir ; ce résumé a été généré sur l’appareil. L’audio a peut-être été envoyé dans le cloud."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "क्लाउड प्रोसेसिंग पूरी नहीं हो सकी, इसलिए यह सारांश डिवाइस पर बनाया गया। हो सकता है ऑडियो क्लाउड पर भेजा जा चुका हो।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Bulut işleme tamamlanamadı, bu özet cihaz içinde üretildi. Ses buluta gönderilmiş olabilir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "云端处理未能完成，此摘要已在设备上生成。音频可能已发送到云端。"
           }
         }
       }
@@ -6955,6 +7819,60 @@
         }
       }
     },
+    "CİHAZ İÇİNDE İŞLE": {
+      "comment": "Uppercase button in note detail: reprocess a cloud-mode recording on device.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "المعالجة على الجهاز"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ডিভাইসে প্রসেস করুন"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PROCESS ON DEVICE"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "PROCESAR EN EL DISPOSITIVO"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "TRAITER SUR L'APPAREIL"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डिवाइस पर प्रोसेस करें"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "CİHAZ İÇİNDE İŞLE"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在设备上处理"
+          }
+        }
+      }
+    },
     "DOĞRULANIYOR": {
       "comment": "Indirme sonrasi dogrulama durum etiketi",
       "extractionState": "manual",
@@ -7113,6 +8031,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "更多分钟"
+          }
+        }
+      }
+    },
+    "Daha fazla göster": {
+      "comment": "Button at the bottom of the Notes list that loads more notes or search results.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "عرض المزيد"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "আরও দেখান"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Show more"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Mostrar más"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Afficher plus"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "और दिखाएँ"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Daha fazla göster"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "显示更多"
           }
         }
       }
@@ -8625,114 +9597,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法创建格式转换器。"
-          }
-        }
-      }
-    },
-    "Gelişmiş dışa aktarma": {
-      "comment": "Ucretsiz planda kapali (ustu cizili) ozellik satiri",
-      "extractionState": "manual",
-      "localizations": {
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تصدير متقدم"
-          }
-        },
-        "bn": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "উন্নত এক্সপোর্ট"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced export"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exportación avanzada"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Export avancé"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "एडवांस्ड एक्सपोर्ट"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gelişmiş dışa aktarma"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高级导出"
-          }
-        }
-      }
-    },
-    "Gelişmiş dışa aktarma (PDF, SRT, TXT)": {
-      "comment": "Pro plan ozellik satiri",
-      "extractionState": "manual",
-      "localizations": {
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "تصدير متقدم (PDF، SRT، TXT)"
-          }
-        },
-        "bn": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "উন্নত এক্সপোর্ট (PDF, SRT, TXT)"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Advanced export (PDF, SRT, TXT)"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Exportación avanzada (PDF, SRT, TXT)"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Export avancé (PDF, SRT, TXT)"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "एडवांस्ड एक्सपोर्ट (PDF, SRT, TXT)"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Gelişmiş dışa aktarma (PDF, SRT, TXT)"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "高级导出（PDF、SRT、TXT）"
           }
         }
       }
@@ -11221,6 +12085,60 @@
         }
       }
     },
+    "Kayıt başlatılamadı": {
+      "comment": "Kayıt ekranı: kayıt hiç başlamadığında (mikrofon izni yok ya da ses motoru kurulamadı) panel başlığı ve büyük harfle durum etiketi. Kayıt ya da not oluşmadı.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذر بدء التسجيل"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "রেকর্ডিং শুরু করা যায়নি"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn't start recording"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido iniciar la grabación"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible de démarrer l’enregistrement"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रिकॉर्डिंग शुरू नहीं हो सकी"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kayıt başlatılamadı"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法开始录音"
+          }
+        }
+      }
+    },
     "Kayıt boş görünüyor, yüklenecek ses yok.": {
       "comment": "Buluta yükleme öncesi ses hazırlama hatası",
       "extractionState": "manual",
@@ -11757,6 +12675,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法打开录音数据库。本次使用期间记的笔记不会被保存 — 请尝试重新启动应用。"
+          }
+        }
+      }
+    },
+    "Kayıt yarıda kesildi: uygulama kayıt sürerken kapandı. Ses dosyası duruyor; yeniden işlemeyi deneyebilirsin, ama dosya düzgün kapanmadığı için okunamayabilir.": {
+      "comment": "Failure reason on a note created from an interrupted recording.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "انقطع التسجيل: أُغلق التطبيق أثناء التسجيل. ملف الصوت لا يزال موجودًا؛ يمكنك محاولة معالجته مجددًا، لكن قد يتعذر قراءته لأنه لم يُغلق بشكل صحيح."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "রেকর্ডিং মাঝপথে থেমে গেছে: রেকর্ড করার সময় অ্যাপটি বন্ধ হয়ে গিয়েছিল। অডিও ফাইলটি আছে; আপনি আবার প্রসেস করার চেষ্টা করতে পারেন, তবে ঠিকমতো বন্ধ না হওয়ায় এটি পড়া নাও যেতে পারে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Recording was interrupted: the app closed while recording. The audio file is still here; you can try processing it again, but it may be unreadable because it wasn't closed properly."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La grabación se interrumpió: la app se cerró mientras grababa. El archivo de audio se conserva; puedes intentar procesarlo de nuevo, pero puede que no se pueda leer porque no se cerró correctamente."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'enregistrement a été interrompu : l'app s'est fermée pendant l'enregistrement. Le fichier audio est conservé ; vous pouvez réessayer de le traiter, mais il risque d'être illisible car il n'a pas été fermé correctement."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रिकॉर्डिंग बीच में रुक गई: रिकॉर्डिंग के दौरान ऐप बंद हो गया। ऑडियो फ़ाइल मौजूद है; आप इसे फिर से प्रोसेस करने की कोशिश कर सकते हैं, लेकिन ठीक से बंद न होने के कारण शायद यह पढ़ी न जा सके।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kayıt yarıda kesildi: uygulama kayıt sürerken kapandı. Ses dosyası duruyor; yeniden işlemeyi deneyebilirsin, ama dosya düzgün kapanmadığı için okunamayabilir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音被中断：应用在录音时关闭了。音频文件仍在；你可以尝试重新处理，但由于文件未正常关闭，可能无法读取。"
           }
         }
       }
@@ -12301,8 +13273,8 @@
         }
       }
     },
-    "Kuruluma Bitir": {
-      "comment": "Son adim ana buton basligi",
+    "Kurulumu Bitir": {
+      "comment": "Onboarding son adımındaki ana düğme.",
       "extractionState": "manual",
       "localizations": {
         "ar": {
@@ -12344,7 +13316,7 @@
         "tr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Kuruluma Bitir"
+            "value": "Kurulumu Bitir"
           }
         },
         "zh-Hans": {
@@ -14893,6 +15865,60 @@
         }
       }
     },
+    "Panel": {
+      "comment": "Sekme çubuğu: ana panel sekmesinin başlığı (kısa).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "اللوحة"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ড্যাশবোর্ড"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dashboard"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panel"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Accueil"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "डैशबोर्ड"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Panel"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "面板"
+          }
+        }
+      }
+    },
     "Panel sekmesindeki kayıt butonuyla ilk toplantını kaydet.": {
       "comment": "Boş durum açıklaması: hiç kayıt yokken yönlendirme",
       "extractionState": "manual",
@@ -15487,6 +16513,60 @@
         }
       }
     },
+    "Ses diske yazılamadı; cihazda yer kalmamış olabilir. O ana kadarki ses korunuyor, kaydı bitirip işleyebilirsin.": {
+      "comment": "Kayıt ekranı uyarı şeridi metni: disk yazma hatasında kayıt durdu; o ana kadar yazılan ses korunuyor ve kullanıcı kaydı bitirip işleyebilir. Devam düğmesi bu durumda kapalı.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذرت كتابة الصوت على وحدة التخزين؛ قد تكون مساحة الجهاز ممتلئة. ما سُجّل حتى الآن محفوظ، ويمكنك إنهاء التسجيل ومعالجته."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "অডিও স্টোরেজে লেখা যায়নি; ডিভাইসে হয়তো জায়গা নেই। এখন পর্যন্ত রেকর্ড করা অংশ সংরক্ষিত আছে, রেকর্ডিং শেষ করে প্রসেস করতে পারেন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio couldn't be written to storage; your device may be out of space. Everything recorded so far is kept — you can finish the recording and process it."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se ha podido escribir el audio en el almacenamiento; puede que el dispositivo no tenga espacio. Lo grabado hasta ahora se conserva: puedes finalizar la grabación y procesarla."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’écrire l’audio sur le stockage ; l’appareil manque peut-être d’espace. Ce qui a été enregistré jusqu’ici est conservé : vous pouvez terminer l’enregistrement et le traiter."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ऑडियो स्टोरेज में नहीं लिखा जा सका; शायद डिवाइस में जगह नहीं बची है। अब तक की रिकॉर्डिंग सुरक्षित है, आप रिकॉर्डिंग खत्म करके उसे प्रोसेस कर सकते हैं।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ses diske yazılamadı; cihazda yer kalmamış olabilir. O ana kadarki ses korunuyor, kaydı bitirip işleyebilirsin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法将音频写入存储空间，设备可能已没有可用空间。目前已录制的内容会保留，你可以结束录音并进行处理。"
+          }
+        }
+      }
+    },
     "Ses dosyası açılamadı: %@": {
       "comment": "Konuşmacı ayrıştırma hatası",
       "extractionState": "manual",
@@ -15753,6 +16833,168 @@
           "stringUnit": {
             "state": "translated",
             "value": "无法转换音频：%@"
+          }
+        }
+      }
+    },
+    "Ses girişi değişti ve kayıt durdu. Devam etmek için oynat tuşuna bas ya da kaydı bitir.": {
+      "comment": "Kayıt ekranı uyarı şeridi metni: kulaklık/Bluetooth değişimi ya da medya servisleri sıfırlanması sonrası motor yeni girişle kurulamadı. 'Kayıt kesildi' başlığının altında gösterilir.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تغيّر مدخل الصوت وتوقف التسجيل. اضغط زر التشغيل للمتابعة أو أنهِ التسجيل."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "অডিও ইনপুট বদলে গেছে এবং রেকর্ডিং থেমে গেছে। চালিয়ে যেতে প্লে বোতামে চাপ দিন বা রেকর্ডিং শেষ করুন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The audio input changed and recording stopped. Tap play to continue, or finish the recording."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La entrada de audio ha cambiado y la grabación se ha detenido. Pulsa reproducir para continuar o finaliza la grabación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’entrée audio a changé et l’enregistrement s’est arrêté. Appuyez sur le bouton de lecture pour continuer ou terminez l’enregistrement."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ऑडियो इनपुट बदल गया और रिकॉर्डिंग रुक गई। जारी रखने के लिए प्ले बटन दबाएँ या रिकॉर्डिंग खत्म करें।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ses girişi değişti ve kayıt durdu. Devam etmek için oynat tuşuna bas ya da kaydı bitir."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "音频输入已更改，录音已停止。轻点播放按钮继续，或结束录音。"
+          }
+        }
+      }
+    },
+    "Ses kaydedilemiyor": {
+      "comment": "Kayıt ekranı uyarı şeridi başlığı: ses diske yazılamadığı için kayıt durdu (çoğunlukla dolu disk).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تعذر حفظ الصوت"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "অডিও সংরক্ষণ করা যাচ্ছে না"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Audio can't be saved"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No se puede guardar el audio"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Impossible d’enregistrer l’audio"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ऑडियो सहेजा नहीं जा पा रहा"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ses kaydedilemiyor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "无法保存音频"
+          }
+        }
+      }
+    },
+    "Ses kaydı cihazında duruyor. Yeniden işleyerek transkript ve özeti üretebilirsin.": {
+      "comment": "Note detail status card for a failed note whose audio file is still present, shown above the retry button.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "لا يزال التسجيل الصوتي على جهازك. أعد معالجته لإنشاء النص المكتوب والملخص."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "অডিও রেকর্ডিংটি এখনও আপনার ডিভাইসে আছে। ট্রান্সক্রিপ্ট ও সারসংক্ষেপ তৈরি করতে এটি আবার প্রসেস করুন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The audio recording is still on your device. Reprocess it to produce the transcript and summary."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "La grabación de audio sigue en tu dispositivo. Vuelve a procesarla para generar la transcripción y el resumen."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L'enregistrement audio est toujours sur votre appareil. Retraitez-le pour produire la transcription et le résumé."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ऑडियो रिकॉर्डिंग अभी भी आपके डिवाइस पर है। ट्रांसक्रिप्ट और सारांश बनाने के लिए इसे दोबारा प्रोसेस करें।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ses kaydı cihazında duruyor. Yeniden işleyerek transkript ve özeti üretebilirsin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "录音仍保存在你的设备上。重新处理即可生成转录和摘要。"
           }
         }
       }
@@ -16995,6 +18237,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "日历"
+          }
+        }
+      }
+    },
+    "Takvim izni kapalı. Ayarlar › AuraVoice üzerinden açabilirsin.": {
+      "comment": "Panel, izin kartı: takvim izni reddedilmiş ya da kısıtlı; sistem Ayarları yolunu söyler.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "الوصول إلى التقويم متوقف. يمكنك تفعيله من الإعدادات › AuraVoice."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ক্যালেন্ডারের অনুমতি বন্ধ। সেটিংস › AuraVoice থেকে এটি চালু করতে পারেন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Calendar access is off. You can turn it on in Settings › AuraVoice."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El acceso al calendario está desactivado. Puedes activarlo en Ajustes › AuraVoice."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "L’accès au calendrier est désactivé. Vous pouvez l’activer dans Réglages › AuraVoice."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "कैलेंडर की अनुमति बंद है। आप इसे सेटिंग्ज़ › AuraVoice में चालू कर सकते हैं।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Takvim izni kapalı. Ayarlar › AuraVoice üzerinden açabilirsin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "日历权限已关闭。你可以在“设置 › AuraVoice”中开启。"
           }
         }
       }
@@ -19111,6 +20407,168 @@
         }
       }
     },
+    "Yarım kalan kayıt · %@": {
+      "comment": "Title of the note created at launch for a recording interrupted when the app died mid-recording. %@ is the recording's date and time.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تسجيل غير مكتمل · %@"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "অসম্পূর্ণ রেকর্ডিং · %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Interrupted recording · %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Grabación interrumpida · %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enregistrement interrompu · %@"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अधूरी रिकॉर्डिंग · %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yarım kalan kayıt · %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中断的录音 · %@"
+          }
+        }
+      }
+    },
+    "Yeniden işleme durduruldu. Ses duruyor; istediğin zaman tekrar deneyebilirsin.": {
+      "comment": "Failure reason written to the note when the user cancels reprocessing.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "تم إيقاف إعادة المعالجة. الصوت لا يزال محفوظًا؛ يمكنك المحاولة مجددًا في أي وقت."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "পুনরায় প্রসেসিং থামানো হয়েছে। অডিওটি আছে; যেকোনো সময় আবার চেষ্টা করতে পারেন।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprocessing stopped. The audio is still here; you can try again anytime."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Se detuvo el reprocesamiento. El audio se conserva; puedes volver a intentarlo cuando quieras."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le retraitement a été arrêté. L'audio est conservé ; vous pouvez réessayer à tout moment."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "दोबारा प्रोसेसिंग रोक दी गई। ऑडियो मौजूद है; आप कभी भी फिर से कोशिश कर सकते हैं।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yeniden işleme durduruldu. Ses duruyor; istediğin zaman tekrar deneyebilirsin."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "已停止重新处理。音频仍在；你可以随时重试。"
+          }
+        }
+      }
+    },
+    "Yeniden işleniyor": {
+      "comment": "Note detail card title while a reprocessing run is in progress.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "جارٍ إعادة المعالجة"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "আবার প্রসেস হচ্ছে"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprocessing"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Reprocesando"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retraitement en cours"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "दोबारा प्रोसेस हो रहा है"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yeniden işleniyor"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "正在重新处理"
+          }
+        }
+      }
+    },
     "Yok Say": {
       "comment": "Bildirim üzerindeki yok sayma düğmesi",
       "extractionState": "manual",
@@ -20677,6 +22135,60 @@
         }
       }
     },
+    "Özet jeton sınırına takıldı ve kısaltıldı.": {
+      "comment": "Item in the 'Not' section appended to the end of the summary when the cloud summary was cut off at the model's token limit. Must not include markdown markers.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "بلغ الملخص حد الرموز فتم اختصاره."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সারাংশ টোকেন সীমায় পৌঁছানোয় সংক্ষিপ্ত করা হয়েছে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The summary reached the token limit and was truncated."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El resumen ha alcanzado el límite de tokens y se ha truncado."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le résumé a atteint la limite de jetons et a été tronqué."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "सारांश टोकन सीमा तक पहुँच गया और छोटा कर दिया गया।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Özet jeton sınırına takıldı ve kısaltıldı."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "摘要已达到 Token 上限，已被截断。"
+          }
+        }
+      }
+    },
     "Özet çıkarılıyor": {
       "comment": "RecordingView.swift:541'de gorunen isleme asamasi etiketi.",
       "extractionState": "manual",
@@ -22185,6 +23697,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "权限"
+          }
+        }
+      }
+    },
+    "İşleme bitti ama sonuç kaydedilemedi: %@": {
+      "comment": "Note detail alert: reprocessing succeeded but saving to the database failed. %@ is the system error message.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "انتهت المعالجة لكن تعذّر حفظ النتيجة: %@"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "প্রসেসিং শেষ হয়েছে কিন্তু ফলাফল সংরক্ষণ করা যায়নি: %@"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Processing finished but the result couldn't be saved: %@"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "El procesamiento terminó, pero no se pudo guardar el resultado: %@"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Le traitement est terminé, mais le résultat n'a pas pu être enregistré : %@"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "प्रोसेसिंग पूरी हो गई लेकिन परिणाम सहेजा नहीं जा सका: %@"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "İşleme bitti ama sonuç kaydedilemedi: %@"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "处理已完成，但无法保存结果：%@"
           }
         }
       }

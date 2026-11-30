@@ -17,10 +17,43 @@
 # Xcode DISINDA calisir (build phase degil), boylece
 # ENABLE_USER_SCRIPT_SANDBOXING: YES ayarina dokunmuyoruz.
 #
+# BUTUNLUK PINI: bu zip'ten cikan llama.framework uygulamaya GOMULUYOR ve
+# imzalaniyor (project.yml: embed + codeSign). Bayt sayisi butunluk kaniti
+# degil: ayni boyutta baska bir dosya ondan gecer. Bu yuzden sha256 ZORUNLU;
+# degeri bilinmeyen bir zip acilmadan reddediliyor.
+#
+# Pinin kaynagi: GitHub release API'sinin `digest` alani
+#   GET /repos/ggml-org/llama.cpp/releases/tags/b10456
+#   -> llama-b10456-xcframework.zip, size 286349259,
+#      digest sha256:0223bedd...88cc02   (okundugu tarih: 2026-12-01)
+# Boyut asagidaki PINNED_BYTES ile birebir ayni. Zip'in kendisi indirilip
+# elle ozetlenmedi; pin ilk gercek indirmede (onbellek iskasi) sinanmis
+# olacak. Tutmazsa betik durur -- sessizce gecmez.
+#
 set -euo pipefail
 
-TAG="${LLAMA_TAG:-b10456}"
-EXPECTED_BYTES=286349259
+PINNED_TAG="b10456"
+PINNED_BYTES=286349259
+PINNED_SHA256="0223bedd0a01232399d943dcb72bc227882bc90df98e29d7a92343531a88cc02"
+
+TAG="${LLAMA_TAG:-$PINNED_TAG}"
+
+if [ "$TAG" = "$PINNED_TAG" ]; then
+  # Pinli etikette ortam degiskeni pini EZEMEZ: ezebilseydi CI'da yanlis
+  # ayarlanmis tek bir degisken dogrulamayi fiilen kapatirdi.
+  EXPECTED_BYTES="$PINNED_BYTES"
+  EXPECTED_SHA256="$PINNED_SHA256"
+else
+  # Baska etiket denemek serbest, ama dogrulamasiz degil: yukaridaki pinler
+  # o etikete ait olmadigi icin ozet disaridan verilmek zorunda.
+  if [ -z "${LLAMA_SHA256:-}" ]; then
+    echo "HATA: LLAMA_TAG=$TAG pinli etiket ($PINNED_TAG) degil; LLAMA_SHA256 verilmeden indirilmez." >&2
+    exit 1
+  fi
+  EXPECTED_BYTES=""
+  EXPECTED_SHA256="$(printf '%s' "$LLAMA_SHA256" | tr 'A-F' 'a-f')"
+fi
+
 URL="https://github.com/ggml-org/llama.cpp/releases/download/${TAG}/llama-${TAG}-xcframework.zip"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,18 +71,25 @@ trap 'rm -rf "$WORK"' EXIT
 echo "Indiriliyor: $URL"
 curl -fL --retry 3 -o "$WORK/llama.zip" "$URL"
 
+# Bayt sayisi IKINCIL: yarim inen dosyayi 286 MB'i ozetlemeden, net bir
+# mesajla yakaliyor. Butunlugu kanitlayan asagidaki sha256.
 ACTUAL_BYTES=$(wc -c < "$WORK/llama.zip" | tr -d ' ')
-if [ "$ACTUAL_BYTES" != "$EXPECTED_BYTES" ]; then
+if [ -n "$EXPECTED_BYTES" ] && [ "$ACTUAL_BYTES" != "$EXPECTED_BYTES" ]; then
   echo "HATA: beklenen $EXPECTED_BYTES bayt, gelen $ACTUAL_BYTES" >&2
   exit 1
 fi
 
-# Butunluk pini: ilk kosuda CI loguna yazilir, sonra buraya sabitlenir.
-echo "sha256: $(shasum -a 256 "$WORK/llama.zip" | cut -d' ' -f1)"
-if [ -n "${LLAMA_SHA256:-}" ]; then
-  echo "${LLAMA_SHA256}  $WORK/llama.zip" | shasum -a 256 -c - >/dev/null
-  echo "sha256 dogrulandi."
+ACTUAL_SHA256="$(shasum -a 256 "$WORK/llama.zip" | cut -d' ' -f1)"
+echo "sha256: $ACTUAL_SHA256"
+if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+  echo "HATA: sha256 tutmuyor." >&2
+  echo "  beklenen: $EXPECTED_SHA256" >&2
+  echo "  gelen:    $ACTUAL_SHA256" >&2
+  echo "Zip ACILMADI. Pin yanlis sabitlenmis de olabilir, dosya degismis de;" >&2
+  echo "hangisi oldugu anlasilmadan pini gelen degerle degistirmeyin." >&2
+  exit 1
 fi
+echo "sha256 dogrulandi."
 
 unzip -q "$WORK/llama.zip" -d "$WORK/x"
 SRC="$WORK/x/build-apple/llama.xcframework"

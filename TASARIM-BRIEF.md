@@ -118,17 +118,31 @@ Aksiyonlar işaretlenebilir kutular. Altta açılıp kapanan ham transkript.
 Üstte hangi modda işlendiğini gösteren rozet.
 
 **4. Model indirme (YENİ — ürünün en kritik anı)**
-Offline mod çalışması için kullanıcının 145–480 MB'lık bir yapay zekâ modelini
-indirmesi gerekiyor. Bu büyük bir taahhüt — ekran bunu haklı çıkarmalı:
-neden gerektiğini, karşılığında ne kazandığını (uçak modunda çalışma, veri
-cihazdan çıkmaması) anlatmalı. Üç model seçeneği var (Hızlı ~78 MB / Dengeli
-~145 MB / Yüksek doğruluk ~480 MB), her biri boyut ve kalite dengesiyle.
-İndirme sırasında ilerleme, indirildikten sonra "kurulu" durumu ve silme seçeneği.
+Offline mod çalışması için kullanıcının bir konuşma tanıma modeli indirmesi
+gerekiyor (en küçüğü ~77 MB, en büyüğü ~627 MB). Bu büyük bir taahhüt — ekran
+bunu haklı çıkarmalı: neden gerektiğini, karşılığında ne kazandığını (uçak
+modunda çalışma, ses ve metnin cihazdan çıkmaması) anlatmalı.
+
+Zorunlu olan tek şey **bir** konuşma tanıma modeli; dört seçenek var, her biri
+boyut ve kalite dengesiyle: Hızlı ~77 MB / Dengeli ~147 MB / Yüksek doğruluk
+~487 MB / En yüksek doğruluk ~627 MB.
+
+Aynı ekranda iki **isteğe bağlı** indirme daha var ve zorunluymuş gibi
+görünmemeliler: "Konuşmacı Ayrıştırma" (transkriptte kimin konuştuğunu ayırır)
+ve "Gelişmiş Özetleyici" (~1,2 GB cihaz içi dil modeli; yalnız Wi-Fi ile iner
+ve 6 GB bellekli cihaz ister — kurulmazsa özet yine çıkar, yalnızca daha basit
+olur). 1,2 GB'lık satır ekranın en ağır taahhüdü: boyutu ve "isteğe bağlı"
+olduğu aynı anda okunmalı.
+
+Her satır için: indirme sırasında ilerleme ve iptal, indirildikten sonra
+"kurulu" durumu ve silme seçeneği, hata durumunda tekrar deneme.
 
 **5. Ayarlar (YENİ)**
-Bölümler: hesap ve abonelik, offline modeller, bulut erişimi (API anahtarı veya
-oturum), izinler (mikrofon / takvim / bildirim — her biri durumuyla), depolama
-kullanımı ve temizleme, gizlilik açıklaması.
+Bölümler: hesap ve abonelik, offline modeller, bulut erişimi (yalnızca bağlantı
+DURUMU — bireysel kullanıcıya API anahtarı girdiren bir alan YOK ve
+tasarlanmamalı; anahtarlar sunucuda durur), izinler (mikrofon / takvim /
+bildirim — her biri durumuyla), depolama kullanımı ve temizleme, gizlilik
+açıklaması.
 
 **6. Onboarding / izinler (YENİ)**
 3-4 ekranlık kısa akış. Ürünün vaadini anlat, sonra izinleri **teker teker ve
@@ -148,7 +162,7 @@ Bunları atlarsan tasarım eksik kalır:
 - **Kota (havuz başına):** normal / kritik (5 dakikadan az, amber) / bitmiş
   (o modda kayıt kilitli). Ayrıca "bu havuz bitti ama öteki dolu" durumu —
   paywall'ın en sık göreceği hâl.
-- **Offline model:** indirilmemiş / indiriliyor (%) / kurulu
+- **Offline model:** indirilmemiş / indiriliyor (%) / kurulu / indirme başarısız
 - **Kayıt:** boşta / kaydediyor / duraklatıldı / işleniyor / hata
 - **İzin:** sorulmadı / verildi / reddedildi (Ayarlar'a yönlendirme)
 - **Boş durumlar:** hiç kayıt yok, hiç toplantı yok

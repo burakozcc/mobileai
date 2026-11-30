@@ -76,17 +76,23 @@ public enum MeetingKeywordMatcher {
         "zoom", "teams", "meet", "görüşme", "standup", "stand-up",
         "retro", "review", "demo", "kickoff", "workshop", "mülakat",
         "interview", "call", "webinar", "sunum", "brief",
+        // Kısa kelimeler artık yalnızca TAM KELİME olarak eşleşiyor (bkz.
+        // `wholeWordKeywords`); eskiden alt dize olarak yakaladıkları meşru
+        // uzun biçimler bu yüzden kendi girişleriyle duruyor. Yoksa
+        // "Sprint Retrospective" ya da "Daily briefing" sessizce kaçardı.
+        "retrospective", "retrospektif", "briefing", "debrief", "meetup",
 
         // Uygulama sekiz dilde yayınlanıyor; bu liste yalnızca Türkçe ve
         // İngilizce olduğu sürece "Reunión de equipo" ya da "产品会议"
         // başlıklı bir etkinlik HİÇ algılanmıyordu.
         //
-        // Eşleşme kelime sınırı kontrol etmeyen bir ALT DİZE araması, bu
-        // yüzden kısa ve genel kelimeler bilerek dışarıda bırakıldı: yanlış
-        // pozitif, alakasız bir etkinlik için kayıt bildirimi göndermek
-        // demek ve bu, kaçırılan toplantıdan daha rahatsız edici. Örneğin
-        // Çince 站会 (ayakta toplantı) elendi, çünkü 网站会话 ("web sitesi
-        // oturumu") içinde alt dize olarak geçiyor.
+        // Boşlukla ayrılmayan yazılarda (aşağıdaki Çince, Arapça, Hintçe,
+        // Bengalce girişler) eşleşme hâlâ kelime sınırı kontrol etmeyen bir
+        // ALT DİZE araması; bu yüzden o dillerde kısa ve genel kelimeler
+        // bilerek dışarıda bırakıldı: yanlış pozitif, alakasız bir etkinlik
+        // için kayıt bildirimi göndermek demek ve bu, kaçırılan toplantıdan
+        // daha rahatsız edici. Örneğin Çince 站会 (ayakta toplantı) elendi,
+        // çünkü 网站会话 ("web sitesi oturumu") içinde alt dize olarak geçiyor.
         // İspanyolca
         "comite", "consejo de administracion", "entrevista", "junta directiva",
         "reunion", "videoconferencia", "videollamada",
@@ -101,6 +107,21 @@ public enum MeetingKeywordMatcher {
         // Bengalce
         "ইন্টারভিউ", "ওয়েবিনার", "কনফারেন্স", "কর্মশালা", "বৈঠক", "মিটিং", "সাক্ষাৎকার",
         "সেমিনার"
+    ]
+
+    /// Yalnızca TAM KELİME olarak (ya da sonuna çoğul "s" almış hâliyle)
+    /// eşleşen anahtar kelimeler.
+    ///
+    /// Diğer Latin harfli kelimeler kelime BAŞINDA aranıyor ve devamına izin
+    /// veriyor, çünkü Türkçe sondan eklemeli ("toplantısı", "sunumu") ve
+    /// çoğullar ("reuniones", "interviews") kaçmamalı. Buradaki kısa
+    /// kelimelerde aynı serbestlik yanlış pozitif üretiyordu: "call" →
+    /// "Calle Mayor" (İspanyolca sokak), "demo" → "Democracy", "brief" →
+    /// "Briefly", "1:1" → "1:15". Bu bildirimler zamana duyarlı olduğu için
+    /// Odaklanma modunu da deliyor; yanlış olanı pahalı.
+    public static let wholeWordKeywords: Set<String> = [
+        "call", "meet", "demo", "sync", "retro", "brief", "teams", "zoom",
+        "codir", "1:1", "1-on-1"
     ]
 
     /// Sanal toplantı bağlantısı arayan alan adları.
@@ -134,9 +155,79 @@ public enum MeetingKeywordMatcher {
     }
 
     /// Başlıkta geçen ilk tetikleyici kelimeyi döner.
+    ///
+    /// Latin harfli anahtar kelimeler KELİME SINIRINDA aranır. Eskiden hepsi
+    /// düz alt dize aramasıydı ve "Recall" içindeki "call", "Async" içindeki
+    /// "sync", "Preview" içindeki "review" alakasız etkinliklere kayıt
+    /// hatırlatması planlıyordu.
+    ///
+    /// Boşlukla ayrılmayan ya da ön ek alan yazılarda (Çince, Arapça, Hintçe,
+    /// Bengalce) alt dize araması bilerek korunuyor: Arapça "الاجتماع"
+    /// (belirli takıyla "toplantı") ancak böyle yakalanıyor.
     public static func matchedKeyword(inTitle title: String) -> String? {
         let haystack = normalize(title)
-        return keywords.first { haystack.contains(normalize($0)) }
+        guard !haystack.isEmpty else { return nil }
+        let haystackCharacters = Array(haystack)
+
+        return keywords.first { keyword in
+            let needle = normalize(keyword)
+            guard usesWordBoundaries(needle) else {
+                return haystack.contains(needle)
+            }
+            return containsWord(
+                Array(needle),
+                in: haystackCharacters,
+                wholeWord: wholeWordKeywords.contains(keyword)
+            )
+        }
+    }
+
+    /// Anahtar kelime kelime sınırıyla mı aranmalı? Normalize edilmiş Latin
+    /// harfli girişlerin hepsi ASCII'ye iniyor; ASCII harf ya da rakam içeren
+    /// giriş boşlukla ayrılan bir yazıya aittir.
+    static func usesWordBoundaries(_ needle: String) -> Bool {
+        needle.contains { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    /// Kelime sınırı sayılMAYAN karakter: önünde/arkasında durduğunda
+    /// eşleşmeyi "başka bir kelimenin parçası" yapan harf ya da rakam.
+    ///
+    /// CJK karakterleri bilerek sınır sayılıyor: o yazılarda Latin kelimeler
+    /// boşluksuz yazılır ("和客户Zoom沟通") ve komşu ideogram kelimenin
+    /// devamı değildir. U+2E80 CJK bloklarının başlangıcı.
+    private static func isWordCharacter(_ character: Character) -> Bool {
+        guard character.isLetter || character.isNumber else { return false }
+        guard let scalar = character.unicodeScalars.first else { return false }
+        return scalar.value < 0x2E80
+    }
+
+    /// `needle`, `haystack` içinde bir kelimenin BAŞINDA geçiyor mu?
+    /// `wholeWord` ise kelimenin orada bitmesi de (ya da yalnızca çoğul "s"
+    /// almış olması) şart.
+    ///
+    /// İlk bulunan yerde durmuyor: "Recall call" başlığında ilk "call" bir
+    /// kelimenin ortasında, ikincisi gerçek eşleşme.
+    static func containsWord(_ needle: [Character], in haystack: [Character], wholeWord: Bool) -> Bool {
+        guard !needle.isEmpty, haystack.count >= needle.count else { return false }
+
+        for start in 0...(haystack.count - needle.count) {
+            if start > 0, isWordCharacter(haystack[start - 1]) { continue }
+
+            let end = start + needle.count
+            guard haystack[start..<end].elementsEqual(needle) else { continue }
+            guard wholeWord else { return true }
+
+            if end == haystack.count || !isWordCharacter(haystack[end]) { return true }
+
+            // "calls", "demos": çoğul eki kelimeyi başka bir kelime yapmıyor.
+            // Yalnızca tek "s" — "calles" (İspanyolca sokaklar) geçmemeli.
+            let afterPlural = end + 1
+            if haystack[end] == "s",
+               afterPlural == haystack.count || !isWordCharacter(haystack[afterPlural]) {
+                return true
+            }
+        }
+        return false
     }
 
     /// Verilen metinlerden herhangi birinde video konferans bağlantısı arar.

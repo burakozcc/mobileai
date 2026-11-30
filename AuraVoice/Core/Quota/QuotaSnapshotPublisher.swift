@@ -24,6 +24,10 @@ public enum QuotaSnapshotPublisher {
     ///   içindeki model indirme gibi) bunu kullanmalı; sabit bir havuz
     ///   geçmeleri, bulut modundaki kullanıcının widget'ını sessizce cihaz içi
     ///   havuza çevirirdi.
+    /// - Parameter nextRenewalAt: Plan kovasının yenileneceği an. Widget, bu
+    ///   tarih geçtiğinde bayat sıfırı "kota bitti" diye göstermesin diye.
+    ///   Varsayılan paylaşılan yöneticiden okunuyor; başka bir `QuotaManager`
+    ///   kullanan çağıran kendi değerini geçmeli.
     @discardableResult
     public static func publish(
         lane: QuotaLane?,
@@ -32,6 +36,7 @@ public enum QuotaSnapshotPublisher {
         onlineRemainingMinutes: Double,
         onlinePlanMinutes: Double,
         offlineAvailable: Bool = OfflineModelManager.isOfflineReady(),
+        nextRenewalAt: Date? = QuotaManager.shared.nextRenewalDate(),
         now: Date = Date()
     ) -> Bool {
 
@@ -43,19 +48,33 @@ public enum QuotaSnapshotPublisher {
             onlineRemainingMinutes: max(0, onlineRemainingMinutes),
             onlinePlanMinutes: max(0, onlinePlanMinutes),
             updatedAt: now,
-            offlineAvailable: offlineAvailable
+            offlineAvailable: offlineAvailable,
+            nextRenewalAt: nextRenewalAt
         )
 
         // Karşılaştırma İKİ havuzu ve etkin havuzun kimliğini de kapsıyor.
         // Yalnızca gösterilen sayıya bakılsaydı, iki havuzun bakiyesi eşitken
         // yapılan mod değişimi yayınlanmaz ve widget yanlış etiketle kalırdı.
-        if let existing,
-           existing.lane == snapshot.lane,
-           existing.offlineAvailable == snapshot.offlineAvailable,
-           abs(existing.offlineRemainingMinutes - snapshot.offlineRemainingMinutes) < 0.01,
-           abs(existing.offlinePlanMinutes - snapshot.offlinePlanMinutes) < 0.01,
-           abs(existing.onlineRemainingMinutes - snapshot.onlineRemainingMinutes) < 0.01,
-           abs(existing.onlinePlanMinutes - snapshot.onlinePlanMinutes) < 0.01 {
+        let visibleUnchanged: Bool
+        if let existing {
+            visibleUnchanged = existing.lane == snapshot.lane
+                && existing.nextRenewalAt == snapshot.nextRenewalAt
+                && abs(existing.offlineRemainingMinutes - snapshot.offlineRemainingMinutes) < 0.01
+                && abs(existing.offlinePlanMinutes - snapshot.offlinePlanMinutes) < 0.01
+                && abs(existing.onlineRemainingMinutes - snapshot.onlineRemainingMinutes) < 0.01
+                && abs(existing.onlinePlanMinutes - snapshot.onlinePlanMinutes) < 0.01
+        } else {
+            visibleUnchanged = false
+        }
+
+        if visibleUnchanged {
+            // `offlineAvailable` uzantıda okunmuyor. Değiştiyse veri güncel
+            // kalsın diye yazılıyor ama widget YENİLENMİYOR: her model kurulum
+            // değişiminde yenileme bütçesini görünmeyen bir alan için harcamak
+            // bir süre sonra widget'ı bayat bırakırdı.
+            if existing?.offlineAvailable != snapshot.offlineAvailable {
+                snapshot.write()
+            }
             return false
         }
 

@@ -161,11 +161,13 @@ struct QuotaRenewalTests {
 
     @Test("Plan değişimi bakiyeyi ve dönemi birlikte yazar")
     func setPlanWritesBoth() {
+        // Eski plan 30 dk, bakiye 0: bu dönem 30 dakikanın tamamı harcanmış.
+        // Yeni planda da harcanmış sayılıyor; bakiye farkı alıyor.
         let (quota, storage) = makeManager(seconds: 0, periodStart: day(2026, 3, 10))
 
         #expect(quota.setPlan(offlineMinutes: 3_000, onlineMinutes: 1_200, now: day(2026, 3, 20)))
-        #expect(quota.getRemainingMinutes(.offline, now: day(2026, 3, 21)) == 3_000)
-        #expect(quota.getRemainingMinutes(.online, now: day(2026, 3, 21)) == 1_200)
+        #expect(quota.getRemainingMinutes(.offline, now: day(2026, 3, 21)) == 2_970)
+        #expect(quota.getRemainingMinutes(.online, now: day(2026, 3, 21)) == 1_170)
         #expect(quota.planMonthlyMinutes(.offline) == 3_000)
         #expect(quota.planMonthlyMinutes(.online) == 1_200)
         #expect(storage.readPeriodStart() == day(2026, 3, 20))
@@ -271,6 +273,8 @@ private final class FailingQuotaStorage: QuotaStorage, @unchecked Sendable {
     private var plans: [QuotaLane: Double] = [:]
     private var consumed: [QuotaLane: Double] = [:]
     private var syncedConsumed: [QuotaLane: Double] = [:]
+    private var topUps: [QuotaLane: Double] = [:]
+    private var periodAnchor: Date?
     private var failing = true
 
     var writesFail: Bool {
@@ -359,6 +363,32 @@ private final class FailingQuotaStorage: QuotaStorage, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         guard !failing else { return false }
         syncedConsumed[lane] = seconds
+        return true
+    }
+
+    func readTopUpSeconds(_ lane: QuotaLane) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        return topUps[lane]
+    }
+
+    @discardableResult
+    func writeTopUpSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !failing else { return false }
+        topUps[lane] = max(0, seconds)
+        return true
+    }
+
+    func readPeriodAnchor() -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return periodAnchor
+    }
+
+    @discardableResult
+    func writePeriodAnchor(_ date: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !failing else { return false }
+        periodAnchor = date
         return true
     }
 }

@@ -2,8 +2,11 @@
 #  project.yml — XcodeGen tanımı
 #
 #  Xcode projesi depoda tutulmaz (pbxproj birleştirme kâbusu). Bunun yerine:
-#      brew install xcodegen && xcodegen generate && open AuraVoice.xcodeproj
-#  CI de aynı komutu çalıştırır, böylece yerel ve uzak derleme birebir aynıdır.
+#      brew install xcodegen && bash Tools/fetch-llama.sh \
+#        && xcodegen generate && open AuraVoice.xcodeproj
+#  `fetch-llama.sh` atlanırsa Vendor/llama.xcframework bulunmaz ve proje
+#  üretilse bile linklenmez. CI de aynı adımları çalıştırır, böylece yerel ve
+#  uzak derleme birebir aynıdır.
 #
 
 name: AuraVoice
@@ -128,8 +131,13 @@ targets:
           Yaklaşan toplantılarını cihazda tarayıp kayıt hatırlatması
           gönderebilmek için takvimine erişiyoruz. Etkinlik verisi hiçbir
           sunucuya gönderilmez.
-        NSSpeechRecognitionUsageDescription: >-
-          Kaydettiğin sesi metne dönüştürmek için konuşma tanıma kullanılıyor.
+        # NSSpeechRecognitionUsageDescription BILEREK YOK. Desifre WhisperKit
+        # (Core ML) ile yapiliyor; Apple'in Speech catisi (`SFSpeechRecognizer`)
+        # depoda hic cagrilmiyor, yani bu izin diyalogu hic gosterilmezdi.
+        # Kullanilmayan bir izin gerekcesi incelemede "bu izni nerede
+        # istiyorsunuz?" sorusunu doguruyor ve gizlilik yuzeyini bosuna
+        # buyutuyor. Speech catisi bir gun eklenirse anahtar buraya VE
+        # InfoPlist.xcstrings'e birlikte donmeli.
 
         # --- Arka planda kayıt (ekran kilitlendiğinde kaydın kesilmemesi için)
         UIBackgroundModes:
@@ -139,6 +147,9 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      # Uzantinin kendi gizlilik manifesti (AuraVoiceWidget/PrivacyInfo.xcprivacy)
+      # bu kokun altinda; ayri bir satir gerekmiyor. Uzanti ayri bir paket
+      # oldugu icin ana uygulamanin manifesti onu kapsamiyor.
       - path: AuraVoiceWidget
       # App Group sinirindaki TEK ortak dosya. Uygulamanin geri kalani
       # uzantiya girmiyor; gerekcesi dosyanin basinda yazili.

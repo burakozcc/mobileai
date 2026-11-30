@@ -11,8 +11,8 @@
 //  `toggleTask` / `taskProgress` davranışı modelin keyfine bırakılamaz.
 //
 //  Bu dosya HİÇBİR ÜÇÜNCÜ PARTİ BAĞIMLILIĞA dokunmuyor. Gerçek çıkarım
-//  `TextGenerator` protokolünün arkasında; llama.cpp arka ucu ayrı bir dosyada
-//  gelecek ve buradaki mantık sahte üreticiyle bugünden test edilebiliyor.
+//  `TextGenerator` protokolünün arkasında (llama.cpp arka ucu:
+//  `LlamaTextGenerator.swift`); buradaki mantık sahte üreticiyle test ediliyor.
 //
 
 import Foundation
@@ -29,6 +29,9 @@ public protocol TextGenerator: Sendable {
     /// - Parameter grammar: GBNF metni. Modelin biçim dışına çıkmasını
     ///   YAPISAL olarak imkânsız kılıyor; prompt'a güvenmek yetmiyor çünkü
     ///   `SummaryDocument.parse` her serseri satırı sessizce maddeye çeviriyor.
+    /// - Returns: Ham metin. Üretim `maxTokens` sınırında kesildiyse çıktı
+    ///   satır sonuyla BİTMEZ; çağıran yarım kalan son satırı buna bakarak
+    ///   ayıklıyor (bkz. `Points.parse(_:droppingUnterminatedLine:)`).
     func generate(prompt: String, grammar: String?, maxTokens: Int) async throws -> String
 
     /// Gerçek tokenizer ile ölçüm. Parça bütçesi bunun üzerinden hesaplanıyor.
@@ -63,10 +66,17 @@ public struct Points: Sendable, Equatable {
 
     // MARK: Ayrıştırma
 
-    public static func parse(_ raw: String) -> Points {
+    /// - Parameter droppingUnterminatedLine: `true` ise satır sonuyla
+    ///   bitmeyen son satır atılır. Gramer her satırı "\n" ile kapatıyor;
+    ///   kapanmamış bir son satır, üretimin `maxTokens` sınırında cümlenin
+    ///   ORTASINDA kesildiği anlamına geliyor. O satırı madde saymak
+    ///   "A: Ahmet cuma gününe kadar rap" gibi yarım bir cümleyi
+    ///   işaretlenebilir görev olarak nota yazıyordu.
+    public static func parse(_ raw: String, droppingUnterminatedLine: Bool = false) -> Points {
         var points = Points()
+        let text = droppingUnterminatedLine ? completeLines(of: raw) : Substring(raw)
 
-        for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
+        for line in text.split(whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard trimmed.count > 2 else { continue }
 
@@ -85,6 +95,20 @@ public struct Points: Sendable, Equatable {
         }
 
         return points
+    }
+
+    /// Çıktı satır sonuyla mı bitiyor — yani üretim kendi isteğiyle mi durdu.
+    ///
+    /// `Character.isNewline` kullanılıyor, `hasSuffix("\n")` değil: Swift'te
+    /// "\r\n" TEK karakter ve "\n" ile bitmiş sayılmıyor.
+    static func endsWithLineBreak(_ raw: String) -> Bool {
+        raw.last?.isNewline == true
+    }
+
+    /// Son satır sonuna kadarki kısım; hiç satır sonu yoksa boş.
+    static func completeLines(of raw: String) -> Substring {
+        guard let lastBreak = raw.lastIndex(where: \.isNewline) else { return Substring() }
+        return raw[...lastBreak]
     }
 
     /// Başka bir parçanın sonuçlarını tekrar üretmeden ekler.
@@ -111,12 +135,16 @@ public struct Points: Sendable, Equatable {
         return result
     }
 
+    /// Maddeler, modelin ürettiği satır biçiminde (önce K, sonra D, sonra A).
+    public var lines: [String] {
+        keyPoints.map { "K: \($0)" }
+            + decisions.map { "D: \($0)" }
+            + actions.map { "A: \($0)" }
+    }
+
     /// Ara özet için modele geri verilecek metin.
     public func asLines() -> String {
-        (keyPoints.map { "K: \($0)" }
-            + decisions.map { "D: \($0)" }
-            + actions.map { "A: \($0)" })
-            .joined(separator: "\n")
+        lines.joined(separator: "\n")
     }
 }
 
@@ -210,8 +238,15 @@ public struct NeuralSummarizer: LocalSummarizer {
     public static let mapMaxTokens = 220
     /// Reduce daha uzun bir liste üretebilir.
     public static let reduceMaxTokens = 512
-    /// Bu sayıdan fazla parça sonucu tek reduce'a sığmıyor; hiyerarşik iniyoruz.
+    /// Toplam madde sayısı bunu aşmıyorsa reduce hiç çağrılmıyor: liste
+    /// zaten render bütçesi kadar kısa ve modele geri vermek yalnızca süre
+    /// yakardı. (Eski yorum bunun "tek reduce'a sığmayan parça sayısı"
+    /// olduğunu söylüyordu; öyle bir denetim yoktu. Sığdırma artık
+    /// `reduceGroups` içinde, jeton bütçesiyle yapılıyor.)
     public static let collapseGroupSize = 8
+    /// Reduce turlarının üst sınırı: model her turda kısaltmayı reddederse
+    /// döngü sonsuza kadar sürerdi.
+    static let maxReduceDepth = 3
 
     private let generator: any TextGenerator
     private let tokenBudget: Int
@@ -265,7 +300,8 @@ public struct NeuralSummarizer: LocalSummarizer {
                 grammar: SummaryPrompt.grammar,
                 maxTokens: Self.mapMaxTokens
             )
-            merged.merge(Points.parse(raw))
+            // Sınırda kesilen yarım satır madde sayılmıyor.
+            merged.merge(Points.parse(raw, droppingUnterminatedLine: true))
         }
 
         guard !merged.isEmpty else {
@@ -296,31 +332,106 @@ public struct NeuralSummarizer: LocalSummarizer {
         )
     }
 
-    /// Madde listesini modele geri verip kısaltır; çok uzunsa gruplayarak iner.
+    /// Madde listesini modele geri verip kısaltır; tek isteme sığmıyorsa
+    /// gruplara bölüp her grubu ayrı kısaltır, sonra sonuçları yeniden birleştirir.
+    ///
+    /// ASLA model hatası fırlatmaz (iptal hariç). Buraya gelindiğinde map
+    /// bitmiş, yani dakikalarca süren çıkarımın ürünü elimizde. Eskiden
+    /// reduce'un hatası `summarize`'daki genel yakalayıcıya düşüyor, o emek
+    /// çöpe gidiyor ve kullanıcı farkını göremeden çıkarımsal özeti alıyordu.
+    /// Artık en kötü durumda kısaltılmamış map sonucu dönüyor; render zaten
+    /// madde sayısını süreye göre kırpıyor.
     private func reduce(_ points: Points, language: String) async throws -> Points {
 
         var current = points
         var depth = 0
 
-        // Derinlik sınırı bilinçli: model her turda kısaltmayı reddederse
-        // döngü sonsuza kadar sürerdi.
-        while current.totalCount > Self.collapseGroupSize, depth < 3 {
+        rounds: while current.totalCount > Self.collapseGroupSize, depth < Self.maxReduceDepth {
             try Task.checkCancellation()
 
-            let raw = try await generator.generate(
-                prompt: SummaryPrompt.reduce(points: current.asLines(), language: language),
-                grammar: SummaryPrompt.grammar,
-                maxTokens: Self.reduceMaxTokens
-            )
-            let next = Points.parse(raw)
+            // GRUPLAMA. Bütün maddeler tek isteme konuyordu; 16+ parçalı bir
+            // kayıtta liste bağlamı aşıyor, üretici "istem sığmıyor" diye
+            // fırlatıyordu. Grup bütçesi map parçasınınkiyle AYNI: o
+            // büyüklükteki bir istemin bağlama sığdığı zaten map'te görüldü.
+            let lines = current.lines
+            var costs: [Int] = []
+            costs.reserveCapacity(lines.count)
+            for line in lines {
+                let tokens = await generator.tokenCount(line)
+                // +1: satırları ayıran satır sonu.
+                costs.append(tokens + 1)
+            }
+            let groups = Self.reduceGroups(lines: lines, costs: costs, budget: tokenBudget)
 
-            // Model boş ya da daha uzun bir liste döndürdüyse eldekini koru.
-            guard !next.isEmpty, next.totalCount < current.totalCount else { break }
+            var next = Points()
+            do {
+                for group in groups {
+                    try Task.checkCancellation()
+
+                    let text = group.joined(separator: "\n")
+                    let original = Points.parse(text)
+                    // Tek maddelik grupta birleştirilecek bir şey yok.
+                    guard original.totalCount > 1 else {
+                        next.merge(original)
+                        continue
+                    }
+
+                    let raw = try await generator.generate(
+                        prompt: SummaryPrompt.reduce(points: text, language: language),
+                        grammar: SummaryPrompt.grammar,
+                        maxTokens: Self.reduceMaxTokens
+                    )
+                    let reduced = Points.parse(raw, droppingUnterminatedLine: true)
+
+                    // Sınırda kesilen bir reduce çıktısı EKSİK bir listedir:
+                    // satırlar K, D, A sırasıyla geldiği için kesinti en sonda
+                    // duran aksiyonları sessizce düşürür. O grupta eldekini
+                    // koruyoruz. Boş ya da kısalmamış çıktı da aynı muamele.
+                    let usable = Points.endsWithLineBreak(raw)
+                        && !reduced.isEmpty
+                        && reduced.totalCount < original.totalCount
+                    next.merge(usable ? reduced : original)
+                }
+            } catch is CancellationError {
+                // İptal kullanıcının kararı; yarım sonuçla özet yazmak yanlış olurdu.
+                throw CancellationError()
+            } catch {
+                // Bu turun kısmi sonucu atılıyor, önceki turun TAM listesi kalıyor.
+                break rounds
+            }
+
+            // Hiçbir grup kısalmadıysa bir tur daha denemek aynı sonucu verir.
+            guard next.totalCount < current.totalCount else { break rounds }
             current = next
             depth += 1
         }
 
         return current
+    }
+
+    /// Satırları, her grubun toplam maliyeti `budget`'ı aşmayacak şekilde
+    /// SIRAYI BOZMADAN ardışık gruplara böler.
+    ///
+    /// Tek başına bütçeyi aşan satır kendi grubunu oluşturuyor: atlanırsa
+    /// madde kaybolur, döngüye sokulursa hiç ilerlenmezdi. `costs` ile `lines`
+    /// aynı uzunlukta olmalı; eksik maliyet 0 sayılıyor.
+    static func reduceGroups(lines: [String], costs: [Int], budget: Int) -> [[String]] {
+        var groups: [[String]] = []
+        var currentGroup: [String] = []
+        var used = 0
+
+        for (index, line) in lines.enumerated() {
+            let cost = index < costs.count ? costs[index] : 0
+            if !currentGroup.isEmpty, used + cost > budget {
+                groups.append(currentGroup)
+                currentGroup = []
+                used = 0
+            }
+            currentGroup.append(line)
+            used += cost
+        }
+        if !currentGroup.isEmpty { groups.append(currentGroup) }
+        return groups
     }
 }
 
@@ -328,11 +439,6 @@ public struct NeuralSummarizer: LocalSummarizer {
 
 public enum LocalSummarizerFactory {
 
-    /// Uygulamanın kullanacağı özetleyici.
-    ///
-    /// Nöral arka uç kurulu değilse çıkarımsala düşüyor. `isOfflineReady()`
-    /// ASLA nöral modeli şart koşmamalı: taze kurulumda offline modun çalışması
-    /// garantisi çıkarımsal özetleyicinin bağımlılıksız olmasına dayanıyor.
     /// Nöral çıkarım için yeterli fiziksel bellek var mı.
     ///
     /// `physicalMemory` kaba ama GÜVENİLİR bir ölçüt; cihaz modeline bakmak
@@ -340,6 +446,10 @@ public enum LocalSummarizerFactory {
     /// (`os_proc_available_memory()` daha isabetli olurdu — anlık kullanılabilir
     /// belleği veriyor — ama iOS'ta uygulama sınırını da hesaba katmak gerekir;
     /// cihazda ölçüm yapılınca bu eşik yeniden ayarlanmalı.)
+    ///
+    /// AYNI KAPI İNDİRMEDE DE SORULUYOR (`NeuralModelInstaller.install`):
+    /// yalnızca burada sorulduğunda 4 GB'lık cihazın sahibi 1,28 GB indiriyor,
+    /// model "kurulu" görünüyor ve hiç kullanılmıyordu.
     static func hasMemoryHeadroom(
         physicalBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> Bool {
@@ -349,6 +459,11 @@ public enum LocalSummarizerFactory {
     /// 6 GB: iPhone 11/12/13 non-Pro, SE ve XR bu eşiğin altında kalıyor.
     static let minimumPhysicalMemoryBytes: UInt64 = 6 * 1024 * 1024 * 1024
 
+    /// Uygulamanın kullanacağı özetleyici.
+    ///
+    /// Nöral arka uç kurulu değilse çıkarımsala düşüyor. `isOfflineReady()`
+    /// ASLA nöral modeli şart koşmamalı: taze kurulumda offline modun çalışması
+    /// garantisi çıkarımsal özetleyicinin bağımlılıksız olmasına dayanıyor.
     public static func makeDefault(generator: (any TextGenerator)? = nil) -> any LocalSummarizer {
         if let generator { return NeuralSummarizer(generator: generator) }
 

@@ -14,23 +14,39 @@ import Foundation
 
 private actor MockTextGenerator: TextGenerator {
 
+    /// Bir `generate` çağrısında üreticiye gelenler.
+    struct Call: Sendable {
+        let prompt: String
+        let grammar: String?
+        let maxTokens: Int
+    }
+
     /// Her `generate` çağrısına verilecek yanıtlar, sırayla.
     private var responses: [String]
-    private var received: [String] = []
+    private var received: [Call] = []
     private let ready: Bool
     private let failure: (any Error)?
+    /// Bu kadar başarılı çağrıdan SONRA `failure` fırlatılır; `nil` ise hep.
+    /// Map'in bitip reduce'un patladığı durumu kurmak için.
+    private let failAfter: Int?
 
-    init(responses: [String] = [], ready: Bool = true, failure: (any Error)? = nil) {
+    init(
+        responses: [String] = [],
+        ready: Bool = true,
+        failure: (any Error)? = nil,
+        failAfter: Int? = nil
+    ) {
         self.responses = responses
         self.ready = ready
         self.failure = failure
+        self.failAfter = failAfter
     }
 
     var isReady: Bool { ready }
 
     func generate(prompt: String, grammar: String?, maxTokens: Int) async throws -> String {
-        if let failure { throw failure }
-        received.append(prompt)
+        if let failure, received.count >= (failAfter ?? 0) { throw failure }
+        received.append(Call(prompt: prompt, grammar: grammar, maxTokens: maxTokens))
         guard !responses.isEmpty else { return "" }
         return responses.removeFirst()
     }
@@ -41,7 +57,8 @@ private actor MockTextGenerator: TextGenerator {
 
     func unload() async {}
 
-    func prompts() -> [String] { received }
+    func calls() -> [Call] { received }
+    func prompts() -> [String] { received.map(\.prompt) }
     func callCount() -> Int { received.count }
 }
 
@@ -230,6 +247,74 @@ struct PointsParsingTests {
         let original = Points.parse("K: bir\nD: iki\nA: üç")
         #expect(Points.parse(original.asLines()) == original)
     }
+
+    @Test("Sınırda kesilen son satır madde sayılmıyor")
+    func unterminatedLastLineIsDropped() {
+        // maxTokens sınırında kesilen üretim yarım cümleyle biter; o satır
+        // işaretlenebilir görev olarak nota yazılmamalı.
+        let points = Points.parse(
+            "K: Lansman öne çekildi.\nA: Ahmet cuma gününe kadar rap",
+            droppingUnterminatedLine: true
+        )
+        #expect(points.keyPoints == ["Lansman öne çekildi."])
+        #expect(points.actions.isEmpty)
+    }
+
+    @Test("Satır sonuyla biten çıktıda hiçbir satır atılmıyor")
+    func terminatedOutputKeepsEveryLine() {
+        let points = Points.parse(
+            "K: Lansman öne çekildi.\nA: Ahmet cuma günü raporu gönderecek.\n",
+            droppingUnterminatedLine: true
+        )
+        #expect(points.keyPoints == ["Lansman öne çekildi."])
+        #expect(points.actions == ["Ahmet cuma günü raporu gönderecek."])
+    }
+
+    @Test("Hiç satır sonu yoksa tek satır da yarım sayılıyor")
+    func singleUnterminatedLineIsDropped() {
+        #expect(Points.parse("K: Yarım kalan madde", droppingUnterminatedLine: true).isEmpty)
+        // Varsayılan davranış değişmedi: elle yazılmış metinde son satır geçerli.
+        #expect(Points.parse("K: Yarım kalan madde").keyPoints == ["Yarım kalan madde"])
+    }
+
+    @Test("CRLF ile biten çıktı da tamamlanmış sayılıyor")
+    func crlfCountsAsLineBreak() {
+        // Swift'te "\r\n" tek karakter; hasSuffix("\n") onu kaçırırdı.
+        #expect(Points.endsWithLineBreak("K: madde\r\n"))
+        #expect(!Points.endsWithLineBreak("K: madde"))
+        #expect(Points.parse("K: madde\r\n", droppingUnterminatedLine: true).keyPoints == ["madde"])
+    }
+}
+
+// MARK: - Reduce gruplama
+
+@Suite("Reduce gruplama")
+struct ReduceGroupingTests {
+
+    @Test("Gruplar bütçeyi aşmıyor, sıra ve maddeler korunuyor")
+    func groupsRespectBudgetAndOrder() {
+        let lines = ["a", "b", "c", "d", "e"]
+        let groups = NeuralSummarizer.reduceGroups(lines: lines, costs: [4, 4, 4, 4, 4], budget: 10)
+        #expect(groups == [["a", "b"], ["c", "d"], ["e"]])
+    }
+
+    @Test("Bütçeyi tek başına aşan satır kendi grubunu oluşturuyor")
+    func oversizedLineGetsOwnGroup() {
+        // Atlanırsa madde kaybolur; döngüye sokulursa hiç ilerlenmezdi.
+        let groups = NeuralSummarizer.reduceGroups(lines: ["kısa", "dev", "kısa2"], costs: [2, 50, 2], budget: 10)
+        #expect(groups == [["kısa"], ["dev"], ["kısa2"]])
+    }
+
+    @Test("Hepsi sığıyorsa tek grup")
+    func everythingFitsInOneGroup() {
+        let groups = NeuralSummarizer.reduceGroups(lines: ["a", "b", "c"], costs: [1, 1, 1], budget: 10)
+        #expect(groups == [["a", "b", "c"]])
+    }
+
+    @Test("Boş liste grup üretmiyor")
+    func emptyInputHasNoGroups() {
+        #expect(NeuralSummarizer.reduceGroups(lines: [], costs: [], budget: 10).isEmpty)
+    }
 }
 
 // MARK: - Uçtan uca
@@ -237,11 +322,28 @@ struct PointsParsingTests {
 @Suite("Nöral özetleme akışı", .serialized)
 struct NeuralSummarizerFlowTests {
 
+    /// Sondaki boş satır bilinçli: gramer her satırı "\n" ile kapatıyor ve
+    /// kapanmamış son satır artık "sınırda kesildi" sayılıp atılıyor.
     private let chunkResponse = """
     K: Lansman iki hafta öne çekildi.
     D: Bütçe artışı onaylandı.
     A: Pazarlama takvimi güncelleyecek.
+
     """
+
+    /// Her biri tam 25 karakter = tahminciyle 10 jeton. 40 jetonluk bütçede
+    /// parçalayıcı 0..<4 ve 2..<6 satırlarını alıyor: elle sayılmış 2 parça.
+    private let sixLines: [TranscriptSegment] = (1...6).map { index in
+        segment("Toplantı cümlesi numara \(index)")
+    }
+
+    /// "K: " ile birlikte 25 karakter = 10 jeton; reduce'ta satır sonuyla 11.
+    private func mapResponse(_ numbers: ClosedRange<Int>) -> String {
+        numbers.map { number in
+            let padded = number < 10 ? "0\(number)" : "\(number)"
+            return "K: Madde numarası \(padded) var.\n"
+        }.joined()
+    }
 
     @Test("Tek parçada reduce çağrılmıyor")
     func singleChunkSkipsReduce() async throws {
@@ -273,17 +375,96 @@ struct NeuralSummarizerFlowTests {
 
     @Test("Her parça için bir çağrı yapılıyor")
     func callsGeneratorPerChunk() async throws {
-        let lines = (0..<20).map { segment("Bu \($0) numaralı oldukça uzunca bir toplantı cümlesidir.") }
-        let generator = MockTextGenerator(responses: Array(repeating: chunkResponse, count: 30))
-        let summarizer = NeuralSummarizer(generator: generator, tokenBudget: 80)
+        let generator = MockTextGenerator(responses: Array(repeating: chunkResponse, count: 5))
+        let summarizer = NeuralSummarizer(generator: generator, tokenBudget: 40)
 
-        _ = try await summarizer.summarize(input(segments: lines))
+        _ = try await summarizer.summarize(input(segments: sixLines))
 
-        let expected = TranscriptChunker.chunks(
-            segments: lines, transcript: "", tokenBudget: 80
-        ).count
-        // Parça sayısı + en az bir reduce turu.
-        #expect(await generator.callCount() >= expected)
+        // İki parça, iki map çağrısı. Aynı üç madde tekrar edildiği için
+        // birleşik liste 3 maddede kalıyor ve reduce hiç çağrılmıyor.
+        #expect(await generator.callCount() == 2)
+    }
+
+    @Test("Uzun madde listesi gruplara bölünerek kısaltılıyor")
+    func reduceIsGroupedByTokenBudget() async throws {
+        // Map 10 ayrı madde üretiyor (her biri 11 jeton). 40 jetonluk bütçede
+        // gruplar 3+3+3+1: üç reduce çağrısı, tek maddelik grup modele gitmiyor.
+        // Eskiden 10 maddenin hepsi TEK isteme konuyordu.
+        let generator = MockTextGenerator(responses: [
+            mapResponse(1...5),
+            mapResponse(6...10),
+            "K: Özet bir.\n",
+            "K: Özet iki.\n",
+            "K: Özet üç.\n"
+        ])
+        let summarizer = NeuralSummarizer(generator: generator, tokenBudget: 40)
+
+        let markdown = try await summarizer.summarize(input(segments: sixLines, duration: 3_600))
+
+        let prompts = await generator.prompts()
+        #expect(prompts.count == 5)
+        for prompt in prompts.dropFirst(2) {
+            let items = prompt.components(separatedBy: "Madde numarası").count - 1
+            #expect(items == 3)
+        }
+        #expect(markdown.contains("Özet bir"))
+        #expect(markdown.contains("Özet üç"))
+        // Tek maddelik son grup olduğu gibi korunuyor.
+        #expect(markdown.contains("numarası 10"))
+    }
+
+    @Test("Reduce hatasında map sonucu korunuyor")
+    func reduceFailureKeepsMapResult() async throws {
+        // İki map çağrısı başarılı, ilk reduce çağrısı patlıyor. Dakikalarca
+        // süren map emeği atılıp çıkarımsala düşülmemeli.
+        let generator = MockTextGenerator(
+            responses: [mapResponse(1...5), mapResponse(6...10)],
+            failure: AuraError.engineFailure("istem sığmıyor"),
+            failAfter: 2
+        )
+        let summarizer = NeuralSummarizer(generator: generator, tokenBudget: 40)
+
+        let markdown = try await summarizer.summarize(input(segments: sixLines, duration: 3_600))
+
+        #expect(markdown.contains("numarası 01"))
+        #expect(markdown.contains("numarası 10"))
+        // Çıkarımsal yedek deşifre cümlelerinden madde yapardı.
+        #expect(!markdown.contains("cümlesi numara"))
+    }
+
+    @Test("Sınırda kesilen reduce çıktısı o grubu düşürmüyor")
+    func truncatedReduceOutputKeepsGroup() async throws {
+        // İkinci grubun reduce'u satır sonuyla bitmiyor: liste eksik. O grubun
+        // üç maddesi olduğu gibi kalmalı, yarım "Özet iki" ise hiç görünmemeli.
+        let generator = MockTextGenerator(responses: [
+            mapResponse(1...5),
+            mapResponse(6...10),
+            "K: Özet bir.\n",
+            "K: Özet iki yarım kal",
+            "K: Özet üç.\n"
+        ])
+        let summarizer = NeuralSummarizer(generator: generator, tokenBudget: 40)
+
+        let markdown = try await summarizer.summarize(input(segments: sixLines, duration: 3_600))
+
+        #expect(!markdown.contains("Özet iki"))
+        #expect(markdown.contains("numarası 04"))
+        #expect(markdown.contains("numarası 05"))
+        #expect(markdown.contains("numarası 06"))
+    }
+
+    @Test("Map çıktısında kesilen son satır nota girmiyor")
+    func truncatedMapLineIsDropped() async throws {
+        let generator = MockTextGenerator(responses: [
+            "K: Lansman iki hafta öne çekildi.\nA: Ahmet cuma gününe kadar rap"
+        ])
+        let summarizer = NeuralSummarizer(generator: generator)
+
+        let markdown = try await summarizer.summarize(input(segments: [segment("Lansmanı öne çekiyoruz.")]))
+
+        #expect(markdown.contains("Lansman iki hafta öne çekildi."))
+        #expect(!markdown.contains("cuma gününe kadar rap"))
+        #expect(SummaryDocument.taskProgress(in: markdown).total == 0)
     }
 
     @Test("Model hazır değilse çıkarımsala düşülüyor")
@@ -333,13 +514,30 @@ struct NeuralSummarizerFlowTests {
         }
     }
 
-    @Test("Gramer üreticiye iletiliyor")
+    @Test("Gramer ve jeton sınırı üreticiye iletiliyor")
     func grammarIsPassedThrough() async throws {
         // Gramer olmadan model biçim dışına çıkıyor ve SummaryDocument o
-        // satırları sessizce maddeye çeviriyor.
+        // satırları sessizce maddeye çeviriyor. Eski test yalnızca sabitin
+        // içeriğine bakıyordu; gramer hiç iletilmese de geçerdi.
+        let generator = MockTextGenerator(responses: [
+            mapResponse(1...5),
+            mapResponse(6...10),
+            "K: Özet bir.\n",
+            "K: Özet iki.\n",
+            "K: Özet üç.\n"
+        ])
+        let summarizer = NeuralSummarizer(generator: generator, tokenBudget: 40)
+
+        _ = try await summarizer.summarize(input(segments: sixLines, duration: 3_600))
+
+        let calls = await generator.calls()
+        #expect(calls.count == 5)
+        for call in calls {
+            #expect(call.grammar == SummaryPrompt.grammar)
+        }
+        #expect(calls.prefix(2).map(\.maxTokens) == [220, 220])
+        #expect(calls.dropFirst(2).map(\.maxTokens) == [512, 512, 512])
         #expect(SummaryPrompt.grammar.contains("\"K: \""))
-        #expect(SummaryPrompt.grammar.contains("\"D: \""))
-        #expect(SummaryPrompt.grammar.contains("\"A: \""))
     }
 
     @Test("Türkçe ve İngilizce istemler ayrışıyor")

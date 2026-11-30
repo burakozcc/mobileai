@@ -10,6 +10,13 @@
 //  `GET /v1/models` uç noktasına bir istek atıp gerçekten çalıştığını
 //  doğruluyoruz.
 //
+//  DURUM: `CloudCredentialValidator`ın uygulamada çağrı yeri YOK. Anahtar
+//  girme arayüzü bilinçli olarak açılmadı (bkz. `CloudCredentials.swift`
+//  başı); doğrulayıcı yalnız `.userProvidedKey` geliştirme rotası için
+//  duruyor. Proxy rotasında `GET {taban}/v1/proxy/{sağlayıcı}/v1/models`
+//  yolu KURULABİLİR ama hiçbir akış onu çağırmıyor — sunucunun bu yolu
+//  karşılaması gerekmiyor (PROXY-SOZLESMESI.md §3.4).
+//
 
 import Foundation
 
@@ -66,7 +73,9 @@ public struct CloudCredentialValidator: Sendable {
 
 public extension CloudRoute {
 
-    /// Info.plist'te `AuraCloudProxyBaseURL` tanımlıysa proxy, değilse BYOK.
+    /// Info.plist'te `AuraCloudProxyBaseURL` tanımlıysa proxy, değilse
+    /// `.userProvidedKey` (yalnız geliştirme rotası; anahtar arayüzü yok,
+    /// yani pratikte "bulut kullanılamıyor").
     ///
     /// Tek doğruluk kaynağı: hem işleme motoru hem Ayarlar ekranı buradan
     /// okur, aksi halde ikisi farklı moda düşüp kullanıcıyı yanıltabilir.
@@ -78,9 +87,28 @@ public extension CloudRoute {
         return .userProvidedKey
     }
 
-    /// Kullanıcı kendi anahtarını girmek zorunda mı?
+    /// Rota doğrudan-sağlayıcı (geliştirme) rotası mı.
+    ///
+    /// Adı tarihsel: bireysel kullanıcıya anahtar girdiren bir yüzey hiç
+    /// olmadı. Bu `true` iken arayüzün "kendi API anahtarın" demesi kullanıcıyı
+    /// var olmayan bir ekrana yollar; doğru soru `isCloudReady`.
     var requiresUserKeys: Bool {
         if case .userProvidedKey = self { return true }
         return false
+    }
+}
+
+public extension CloudRequestBuilder {
+
+    /// Uygulamanın varsayılan rotası ve Keychain deposuyla kurulmuş kurucu.
+    ///
+    /// Dashboard ve Ayarlar "bulut kullanılabilir mi" sorusunu motorun
+    /// kullandığı AYNI rota ve depo üzerinden sorabilsin diye:
+    /// `CloudRequestBuilder.makeDefault().isCloudReady`.
+    static func makeDefault(
+        store: any CloudCredentialStore = KeychainCredentialStore(),
+        bundle: Bundle = .main
+    ) -> CloudRequestBuilder {
+        CloudRequestBuilder(route: .makeDefault(bundle: bundle), store: store)
     }
 }

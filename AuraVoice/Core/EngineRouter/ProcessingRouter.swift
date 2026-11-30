@@ -172,6 +172,15 @@ public final class ProcessingRouter: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // Kullanıcı "VAZGEÇ" dediyse yedeğe DÜŞME: iptal bazı katmanlardan
+            // `CancellationError` olarak değil taşıma hatası (URLError
+            // `.cancelled`) olarak çıkabiliyor ve o hata "yedeklenebilir"
+            // sayılıyor. Denetlenmezse vazgeçen kullanıcı için cihaz içi
+            // motor baştan çalışır, not tamamlanır ve dakika düşerdi.
+            if Task.isCancelled || Self.isTransportCancellation(error) {
+                throw CancellationError()
+            }
+
             // Kota ve kimlik hataları yedeklenmiyor: ikisi de cihaz içi
             // motorun çözemeyeceği, kullanıcının görmesi gereken durumlar.
             //
@@ -184,10 +193,16 @@ public final class ProcessingRouter: Sendable {
             else { throw error }
 
             let result = try await offlineEngine.process(request: request, progress: progress)
-            return (result.appendingEngineNote(Self.offlineFallbackNote), .offline)
+            // Ağ-yok dalındaki notla AYNI DEĞİL: buraya bulut DENENDİKTEN
+            // sonra geliniyor, gizlilik cümlesi burada doğru olmazdı.
+            return (result.appendingEngineNote(Self.cloudFailureFallbackNote), .offline)
         }
     }
 
+    /// Ağ kesinlikle yokken, buluta HİÇ GİDİLMEDEN cihaz içine düşüldüğünde
+    /// yazılan not. "Ses ve metin cihazdan çıkmadı" cümlesi yalnızca bu dalda
+    /// doğru: tek bir istek bile gönderilmedi.
+    ///
     /// Hesaplanan özellik: `static let` olsaydı dizge ilk erişimde bir kez
     /// üretilip donardı ve sonraki dil değişikliği yansımazdı.
     ///
@@ -195,6 +210,28 @@ public final class ProcessingRouter: Sendable {
     /// çevrilmezse yedi dilde yarı Türkçe bir bölüm kalırdı.
     static var offlineFallbackNote: String {
         String(localized: "Buluta ulaşılamadı, bu özet cihaz içinde üretildi. Ses ve metin cihazdan çıkmadı.")
+    }
+
+    /// Bulut motoru DENENDİKTEN sonra cihaz içine düşüldüğünde yazılan not.
+    ///
+    /// Eskiden bu dal da yukarıdaki metni yazıyordu. Oysa buraya düşüren
+    /// hataların çoğu ses yüklendikten SONRA oluşuyor: 429, 5xx, zaman aşımı,
+    /// boş ya da çözümlenemeyen deşifre, çok parçalı yüklemede ikinci parçanın
+    /// hatası. Ses sağlayıcıya ulaşmışken özete kalıcı olarak "ses cihazdan
+    /// çıkmadı" yazmak, ürünün tek vaadi hakkında yanlış beyandı. "Buluta
+    /// ulaşılamadı" da yanlıştı: 429 veren sunucuya ulaşılmıştır.
+    ///
+    /// Hangi hatanın yüklemeden önce, hangisinin sonra oluştuğunu buradan
+    /// güvenle ayıramıyoruz (bağlantı kopması da yüklemenin ortasında
+    /// olabilir); bu yüzden tek ve temkinli bir cümle var.
+    static var cloudFailureFallbackNote: String {
+        String(localized: "Bulut işleme tamamlanamadı, bu özet cihaz içinde üretildi. Ses buluta gönderilmiş olabilir.")
+    }
+
+    /// URLSession'ın iptal edilen istek için fırlattığı taşıma hatası mı.
+    static func isTransportCancellation(_ error: any Error) -> Bool {
+        guard let urlError = error as? URLError else { return false }
+        return urlError.code == .cancelled
     }
 
     /// Cihaz içi motora düşmenin anlamlı olduğu hatalar.
@@ -208,6 +245,12 @@ public final class ProcessingRouter: Sendable {
             switch aura {
             case .networkUnavailable, .cloudRateLimited, .audioTooLargeForCloud, .engineFailure:
                 return true
+            case .cloudQuotaExhausted:
+                // Sunucu "bulut dakikan bitti" dedi (HTTP 402). Yedeklenirse
+                // kayıt sessizce cihaz içi havuzdan faturalanır ve kullanıcı
+                // bulut dakikasının bittiğini hiç öğrenmez — yerel kapıdaki
+                // `insufficientQuota` ile aynı gerekçe.
+                return false
             case .cloudCredentialsMissing, .cloudAuthenticationFailed, .cloudRefused,
                  .insufficientQuota, .quotaStorageUnavailable, .offlineModelMissing,
                  .diarizationModelMissing, .microphonePermissionDenied,
@@ -218,6 +261,8 @@ public final class ProcessingRouter: Sendable {
                 return false
             }
         }
+        // İptal bir taşıma arızası değil, kullanıcının kararı.
+        if isTransportCancellation(error) { return false }
         // URLError ve benzeri taşıma hataları.
         return error is URLError
     }

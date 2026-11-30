@@ -17,6 +17,7 @@
 //
 //  · lane         : "offline" | "online" — dakikanın hangi havuza yazılacağı
 //  · milliminutes : dakikanın binde biri, tamsayı  → Int64((minutes*1000).rounded())
+//                   (|minutes| ≤ 1.000.000; aralık dışı bilet çözümlemede reddedilir)
 //  · issuedAtMs   : epoch'tan beri milisaniye, tamsayı
 //  · expiresAtMs  : epoch'tan beri milisaniye, tamsayı
 //
@@ -69,9 +70,25 @@ public struct MinuteTicket: Sendable, Equatable {
         self.expiresAt = expiresAt
     }
 
+    // MARK: Sınırlar
+
+    /// Tek bilette kabul edilen en büyük dakika (mutlak değer).
+    ///
+    /// Sayının kendisi cömert bir tavan (~1,9 yıl); amacı iş kuralı koymak
+    /// değil, yapıştırılan metindeki `1e300` gibi bir değerin tamsayıya
+    /// çevrilirken süreci düşürmesini engellemek.
+    public static let maximumMinutes: Double = 1_000_000
+
+    /// Kabul edilen en ileri zaman damgası: 3000-01-01 (epoch'tan beri ms).
+    ///
+    /// Bunun ötesindeki bir `Int64`, `Date`e çevrilip geri dönerken `Double`
+    /// yuvarlamasıyla 2^63'e çıkabiliyor ve `Int64(...)` dönüşümünde tuzak
+    /// atıyordu.
+    public static let maximumTimestampMillis: Int64 = 32_503_680_000_000
+
     // MARK: Kanonik gövde
 
-    public var milliMinutes: Int64 { Int64((minutes * 1000).rounded()) }
+    public var milliMinutes: Int64 { MinuteTicket.saturatingInt64((minutes * 1000).rounded()) }
     public var issuedAtMillis: Int64 { MinuteTicket.millis(from: issuedAt) }
     public var expiresAtMillis: Int64 { MinuteTicket.millis(from: expiresAt) }
 
@@ -91,11 +108,27 @@ public struct MinuteTicket: Sendable, Equatable {
     }
 
     public static func millis(from date: Date) -> Int64 {
-        Int64((date.timeIntervalSince1970 * 1000).rounded())
+        saturatingInt64((date.timeIntervalSince1970 * 1000).rounded())
     }
 
     public static func date(fromMillis millis: Int64) -> Date {
         Date(timeIntervalSince1970: Double(millis) / 1000)
+    }
+
+    /// `Double` → `Int64`, aralık dışında TUZAK ATMADAN.
+    ///
+    /// Swift'te `Int64(Double)` aralık dışındaki, sonsuz ya da NaN değerde
+    /// süreci düşürüyor. Kanonik gövde imza doğrulamasından ÖNCE hesaplandığı
+    /// için bu, imzasız ve güvenilmeyen bir metnin uygulamayı çökertebilmesi
+    /// demekti. Aralık dışı değer en yakın sınıra oturtuluyor; öyle bir bilet
+    /// zaten gerçek bir imzayla eşleşemez.
+    static func saturatingInt64(_ value: Double) -> Int64 {
+        guard !value.isNaN else { return 0 }
+        // 2^63 `Double`da tam temsil edilir; `Int64.max` (2^63 − 1) edilemez
+        // ve ona yuvarlanır. Bu yüzden üst sınır `>=` ile karşılaştırılıyor.
+        if value >= 9_223_372_036_854_775_808.0 { return Int64.max }
+        if value <= -9_223_372_036_854_775_808.0 { return Int64.min }
+        return Int64(value)
     }
 }
 
@@ -115,9 +148,40 @@ extension MinuteTicket: Codable {
         // `lane` için varsayılan YOK. Eksik alanı bir havuza varsaymak,
         // sunucunun söylemediği bir şeyi uydurmak olurdu; eksikse bilet bozuk.
         self.lane = try container.decode(QuotaLane.self, forKey: .lane)
-        self.minutes = try container.decode(Double.self, forKey: .minutes)
-        self.issuedAt = MinuteTicket.date(fromMillis: try container.decode(Int64.self, forKey: .issuedAtMs))
-        self.expiresAt = MinuteTicket.date(fromMillis: try container.decode(Int64.self, forKey: .expiresAtMs))
+
+        // SINIR DENETİMİ BURADA, imzadan önce: bu metin kullanıcının
+        // yapıştırdığı, güvenilmeyen girdi. Aralık dışındaki sayı bir iş
+        // kuralı ihlali değil, bozuk bilet — `SignedTicket.decode` her
+        // çözümleme hatasını `.malformed`a çeviriyor.
+        //
+        // İşaret (sıfır / negatif dakika) burada DENETLENMİYOR: o, imza
+        // doğrulandıktan sonra `TicketVerifier`in verdiği ayrı bir karar.
+        let minutes = try container.decode(Double.self, forKey: .minutes)
+        guard minutes.isFinite, abs(minutes) <= MinuteTicket.maximumMinutes else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .minutes, in: container,
+                debugDescription: "Dakika değeri kabul edilen aralığın dışında."
+            )
+        }
+        self.minutes = minutes
+
+        let issuedAtMs = try container.decode(Int64.self, forKey: .issuedAtMs)
+        let expiresAtMs = try container.decode(Int64.self, forKey: .expiresAtMs)
+        let validRange: ClosedRange<Int64> = 0...MinuteTicket.maximumTimestampMillis
+        guard validRange.contains(issuedAtMs) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .issuedAtMs, in: container,
+                debugDescription: "Zaman damgası kabul edilen aralığın dışında."
+            )
+        }
+        guard validRange.contains(expiresAtMs) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .expiresAtMs, in: container,
+                debugDescription: "Zaman damgası kabul edilen aralığın dışında."
+            )
+        }
+        self.issuedAt = MinuteTicket.date(fromMillis: issuedAtMs)
+        self.expiresAt = MinuteTicket.date(fromMillis: expiresAtMs)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -175,6 +239,12 @@ public enum TicketError: LocalizedError, Equatable {
     case alreadyRedeemed
     case verifierUnavailable
     case storageUnavailable
+    /// Bilet defteri OKUNAMADI ya da çözülemedi.
+    ///
+    /// `storageUnavailable`dan ayrı çünkü metni ayrı: o "yazılamadı" diyor.
+    /// Defter okunamıyorken bozdurmak, hangi biletlerin kullanıldığını
+    /// bilmeden dakika vermek olurdu — bu yüzden bozdurma reddediliyor.
+    case ledgerUnreadable
 
     public var errorDescription: String? {
         switch self {
@@ -199,6 +269,8 @@ public enum TicketError: LocalizedError, Equatable {
             return String(localized: "Bilet doğrulama anahtarı bulunamadı.")
         case .storageUnavailable:
             return String(localized: "Bilet kaydı güvenli depoya yazılamadı, dakikalar eklenmedi.")
+        case .ledgerUnreadable:
+            return String(localized: "Bilet kaydı güvenli depodan okunamadı, dakikalar eklenmedi.")
         }
     }
 }
@@ -263,7 +335,9 @@ public struct TicketVerifier: Sendable {
 
         // İmza doğrulandıktan SONRA içerik denetimi: imzasız veriye bakıp
         // karar vermek doğrulamanın anlamını ortadan kaldırırdı.
-        guard ticket.minutes > 0 else { throw TicketError.nonPositiveMinutes }
+        // `isFinite` ayrıca soruluyor: sonsuz `> 0` sınamasını GEÇER ve
+        // bakiyeye sonsuz dakika yazardı.
+        guard ticket.minutes.isFinite, ticket.minutes > 0 else { throw TicketError.nonPositiveMinutes }
         guard ticket.subject == subject || ticket.subject == "*" else { throw TicketError.wrongDevice }
         guard ticket.expiresAt > ticket.issuedAt else { throw TicketError.malformed }
         guard ticket.expiresAt > now else { throw TicketError.expired(at: ticket.expiresAt) }

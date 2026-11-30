@@ -24,7 +24,8 @@ public enum NoteProcessingState: String, Sendable, Codable, CaseIterable {
     /// Ses kaydedildi, transkript/özet henüz üretilmedi.
     case processing
     case ready
-    /// İşleme başarısız oldu; ses duruyor, tekrar denenebilir.
+    /// İşleme başarısız oldu; ses duruyor ve not detayındaki yeniden işleme
+    /// kartından tekrar denenebilir.
     case failed
 
     public var isPending: Bool { self != .ready }
@@ -117,6 +118,10 @@ public struct NoteSummary: Identifiable, Hashable, Sendable, Codable {
 /// Diske dokunmayan `NoteRepository` uygulaması. Üretimde `DatabaseManager`
 /// kullanılır; bu tip yalnızca birim testlerde ve SwiftUI önizlemelerinde
 /// gerçek veritabanının yerine geçer.
+///
+/// Davranışı `DatabaseManager` ile AYNI olmalı; ayrıştığı her yerde testler
+/// üretimde olmayan bir depoyu sınamış olur. Bilinen tek fark `all()`:
+/// burada üst sınır yok.
 public actor InMemoryNoteRepository: NoteRepository {
 
     private var notes: [NoteSummary]
@@ -128,12 +133,48 @@ public actor InMemoryNoteRepository: NoteRepository {
 
     public func all() -> [NoteSummary] { notes }
 
+    public func note(id: UUID) -> NoteSummary? {
+        notes.first { $0.id == id }
+    }
+
+    public func count() -> Int { notes.count }
+
+    public func page(offset: Int, limit: Int) -> [NoteSummary] {
+        guard limit > 0 else { return [] }
+        return Array(notes.dropFirst(max(0, offset)).prefix(limit))
+    }
+
+    public func search(matching query: String, mode: ProcessingMode?, limit: Int) -> [NoteSummary] {
+        guard limit > 0 else { return [] }
+        let needle = NoteSearch.needle(for: query)
+        var matches: [NoteSummary] = []
+        for note in notes {
+            if let mode, note.mode != mode { continue }
+            guard NoteSearch.matches(note, needle: needle) else { continue }
+            matches.append(note)
+            if matches.count >= limit { break }
+        }
+        return matches
+    }
+
     @discardableResult
     public func insert(_ note: NoteSummary) -> [NoteSummary] {
         notes.removeAll { $0.id == note.id }
         notes.insert(note, at: 0)
         notes.sort { $0.createdAt > $1.createdAt }
         return notes
+    }
+
+    /// Yalnız özet alanını, depodaki güncel değer üzerinden değiştirir.
+    /// Olmayan not için `nil` döner — silinmiş notu diriltmez.
+    @discardableResult
+    public func updateSummaryMarkdown(
+        id: UUID,
+        _ transform: @Sendable (String) -> String
+    ) -> NoteSummary? {
+        guard let index = notes.firstIndex(where: { $0.id == id }) else { return nil }
+        notes[index].summaryMarkdown = transform(notes[index].summaryMarkdown)
+        return notes[index]
     }
 
     @discardableResult
@@ -143,10 +184,13 @@ public actor InMemoryNoteRepository: NoteRepository {
         return notes
     }
 
+    /// Yalnızca `.ready` notlar: işlenmemiş kaydın süresi "işlendi" sayılmaz
+    /// (bkz. `DatabaseManager.minutesUsedThisMonth`).
     public func minutesUsedThisMonth() -> Double {
         let calendar = Calendar.current
         let now = Date()
         return notes
+            .filter { $0.processingState == .ready }
             .filter { calendar.isDate($0.createdAt, equalTo: now, toGranularity: .month) }
             .reduce(0) { $0 + $1.durationSeconds } / 60.0
     }

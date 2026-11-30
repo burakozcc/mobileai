@@ -76,7 +76,53 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
 
     /// Toplantı bildirimlerinin kimlik öneki — senkronizasyonda temizlik için.
     private static let meetingIdentifierPrefix = "aura.meeting."
+    /// Erteleme bildirimleri AYRI önek taşıyor. Eskiden kimlikleri
+    /// `aura.meeting.<id>.snooze` idi; senkron "takvimde karşılığı olmayan
+    /// `aura.meeting.` isteği bayattır" dediği için ertelemeyi planlandığı
+    /// anda siliyordu ve "5 dk Ertele" hiç çalışmayan bir düğmeydi.
+    private static let snoozeIdentifierPrefix = "aura.snooze."
     private static let callIdentifierPrefix = "aura.call."
+
+    /// Görüşme ipucunun SABİT kimliği. Her bildirim için yeni UUID üretilirken
+    /// beklet/devam gibi her durum değişimi ekrana bir bildirim daha
+    /// yığıyordu; sabit kimlikte yeni istek eskisinin yerini alır.
+    static let activeCallIdentifier = "aura.call.active"
+
+    // MARK: - Kimlik kuralları (saf — birim testlerle doğrulanır)
+
+    /// Senkronun sileceği bekleyen toplantı hatırlatmaları: takvimde artık
+    /// karşılığı olmayanlar. Erteleme ve görüşme bildirimlerine DOKUNMAZ —
+    /// onları takvim değil kullanıcı ya da görüşme durumu yönetiyor.
+    static func staleMeetingIdentifiers(pending: [String], desired: Set<String>) -> [String] {
+        pending.filter { $0.hasPrefix(meetingIdentifierPrefix) && !desired.contains($0) }
+    }
+
+    static func snoozeIdentifier(forMeetingID meetingID: String) -> String {
+        snoozeIdentifierPrefix + meetingID
+    }
+
+    /// Takvim hatırlatması ya da onun ertelemesi mi? Sayım ve toplu iptal
+    /// ikisini birlikte ele alıyor: kullanıcı açısından ikisi de "bekleyen
+    /// toplantı hatırlatması".
+    static func isMeetingReminderIdentifier(_ identifier: String) -> Bool {
+        identifier.hasPrefix(meetingIdentifierPrefix) || identifier.hasPrefix(snoozeIdentifierPrefix)
+    }
+
+    static func callPromptIdentifiers(in identifiers: [String]) -> [String] {
+        identifiers.filter { $0.hasPrefix(callIdentifierPrefix) }
+    }
+
+    /// Hatırlatmanın şu andan kaç saniye sonra çalacağı; çalma anı geçmişse
+    /// (ya da 5 saniyeden yakınsa) nil — o bildirim planlanmaz.
+    static func meetingReminderDelay(
+        startDate: Date,
+        leadTimeMinutes: Int,
+        now: Date = Date()
+    ) -> TimeInterval? {
+        let fireDate = startDate.addingTimeInterval(-Double(leadTimeMinutes) * 60)
+        let delay = fireDate.timeIntervalSince(now)
+        return delay > 5 ? delay : nil
+    }
 
     private let center = UNUserNotificationCenter.current()
     private let continuation: AsyncStream<AuraNotificationEvent>.Continuation
@@ -180,16 +226,19 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         )
 
         // 1) Artık geçerli olmayan planlı bildirimleri temizle.
-        let pending = await center.pendingNotificationRequests()
-        let staleIdentifiers = pending
-            .map(\.identifier)
-            .filter { $0.hasPrefix(Self.meetingIdentifierPrefix) && desired[$0] == nil }
+        //    Erteleme bildirimleri bu süzgecin dışında: kullanıcı "5 dk Ertele"
+        //    dediği an Dashboard bu senkronu yeniden koşturuyor.
+        let pending = await center.pendingNotificationRequests().map(\.identifier)
+        let staleIdentifiers = Self.staleMeetingIdentifiers(
+            pending: pending,
+            desired: Set(desired.keys)
+        )
         if !staleIdentifiers.isEmpty {
             center.removePendingNotificationRequests(withIdentifiers: staleIdentifiers)
         }
 
         // 2) Eksik olanları planla.
-        let existing = Set(pending.map(\.identifier))
+        let existing = Set(pending)
         for (identifier, candidate) in desired where !existing.contains(identifier) {
             await scheduleMeetingReminder(for: candidate, leadTimeMinutes: leadTimeMinutes)
         }
@@ -199,8 +248,10 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
 
     /// Tek bir toplantı için hatırlatma planlar. Fırlatma zamanı geçmişse atlanır.
     public func scheduleMeetingReminder(for candidate: MeetingCandidate, leadTimeMinutes: Int = 2) async {
-        let fireDate = candidate.startDate.addingTimeInterval(-Double(leadTimeMinutes) * 60)
-        guard fireDate.timeIntervalSinceNow > 5 else { return }
+        guard let delay = Self.meetingReminderDelay(
+            startDate: candidate.startDate,
+            leadTimeMinutes: leadTimeMinutes
+        ) else { return }
 
         let content = UNMutableNotificationContent()
         content.title = candidate.title
@@ -224,12 +275,14 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
             PayloadKey.template: SummaryTemplate.meetingNotes.rawValue
         ]
 
-        // Takvim tetikleyici, kullanıcı saat dilimi değiştirse bile doğru anı korur.
-        let components = Calendar.current.dateComponents(
-            [.year, .month, .day, .hour, .minute, .second],
-            from: fireDate
-        )
-        let trigger = UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
+        // Toplantı MUTLAK bir anda başlıyor, o yüzden tetikleyici de mutlak
+        // (şu andan itibaren geçen süre). Eski hali saat dilimi içermeyen
+        // takvim bileşenleriyle kuruluyordu; öyle bir tetikleyici DUVAR
+        // SAATİNE göre eşleşir: planlamadan sonra saat dilimi değiştiren
+        // kullanıcı (uçuş, sınır geçişi) hatırlatmayı yeni bölgenin aynı
+        // saatinde, yani toplantıdan saatler önce ya da sonra alıyordu.
+        // Kimlik başlangıç anını içerdiği için senkron da bunu düzeltmiyordu.
+        let trigger = UNTimeIntervalNotificationTrigger(timeInterval: delay, repeats: false)
 
         let request = UNNotificationRequest(
             identifier: Self.meetingIdentifierPrefix + candidate.id,
@@ -246,8 +299,12 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
 
     // MARK: - Telefon Görüşmesi
 
-    /// CallObserverService "arama bağlandı" dediğinde çağrılır.
-    /// Uygulama arka plandayken kullanıcıya hoparlör ipucu verir.
+    /// CallObserverService "arama bağlandı" dediğinde çağrılır ve kullanıcıya
+    /// hoparlör ipucu verir.
+    ///
+    /// Yalnızca süreç ÇALIŞIRKEN: CallKit geri çağrıları askıya alınmış
+    /// uygulamaya ulaşmıyor, yani uygulama arka planda uyuyorsa bu ipucu hiç
+    /// gönderilmez. Cihazda doğrulanmadı.
     public func notifyCallConnected() async {
         let content = UNMutableNotificationContent()
         content.title = String(localized: "Görüşme kaydı hazır")
@@ -262,19 +319,45 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         ]
 
         let request = UNNotificationRequest(
-            identifier: Self.callIdentifierPrefix + UUID().uuidString,
+            identifier: Self.activeCallIdentifier,
             content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: 1, repeats: false)
         )
         try? await center.add(request)
     }
 
+    /// Görüşme bitince ipucunu hem bekleyenlerden hem Bildirim Merkezi'nden
+    /// kaldırır.
+    ///
+    /// Eski hali kimlikleri yalnızca BEKLEYEN isteklerden topluyordu. İpucu
+    /// 1 saniyelik tetikleyiciyle kurulduğu için görüşme bittiğinde çoktan
+    /// teslim edilmiş oluyor, bekleyenler listesinde görünmüyordu: biten her
+    /// görüşmeden sonra ekranda "Hoparlörü açarak kaydı başlatabilirsiniz"
+    /// diyen bayat bir bildirim kalıyordu.
     public func cancelCallPrompts() async {
-        let pending = await center.pendingNotificationRequests()
-            .map(\.identifier)
-            .filter { $0.hasPrefix(Self.callIdentifierPrefix) }
-        center.removePendingNotificationRequests(withIdentifiers: pending)
-        center.removeDeliveredNotifications(withIdentifiers: pending)
+        let pendingIdentifiers = await center.pendingNotificationRequests().map(\.identifier)
+        let pending = Self.callPromptIdentifiers(in: pendingIdentifiers)
+        if !pending.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: pending)
+        }
+
+        let deliveredIdentifiers = await deliveredNotificationIdentifiers()
+        let delivered = Self.callPromptIdentifiers(in: deliveredIdentifiers)
+        if !delivered.isEmpty {
+            center.removeDeliveredNotifications(withIdentifiers: delivered)
+        }
+    }
+
+    /// Teslim edilmiş bildirimlerin kimlikleri.
+    ///
+    /// Tamamlama bloklu biçim bilerek seçildi: `UNNotification` nesneleri
+    /// bloğun dışına hiç çıkmıyor, sınırı yalnızca `String` geçiyor.
+    private func deliveredNotificationIdentifiers() async -> [String] {
+        await withCheckedContinuation { (resumption: CheckedContinuation<[String], Never>) in
+            self.center.getDeliveredNotifications { notifications in
+                resumption.resume(returning: notifications.map { $0.request.identifier })
+            }
+        }
     }
 
     // MARK: - Erteleme
@@ -291,7 +374,7 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
 
         let meetingID = (userInfo[PayloadKey.meetingID] as? String) ?? UUID().uuidString
         let request = UNNotificationRequest(
-            identifier: Self.meetingIdentifierPrefix + meetingID + ".snooze",
+            identifier: Self.snoozeIdentifier(forMeetingID: meetingID),
             content: content,
             trigger: UNTimeIntervalNotificationTrigger(timeInterval: Double(minutes) * 60, repeats: false)
         )
@@ -350,15 +433,18 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     // MARK: - Bakım
 
     public func cancelAllMeetingReminders() async {
+        // Ertelemeler de gidiyor: "hepsini iptal et" dendikten beş dakika
+        // sonra yine bildirim göndermek o isteği yok saymak olurdu.
         let identifiers = await center.pendingNotificationRequests()
             .map(\.identifier)
-            .filter { $0.hasPrefix(Self.meetingIdentifierPrefix) }
+            .filter { Self.isMeetingReminderIdentifier($0) }
         center.removePendingNotificationRequests(withIdentifiers: identifiers)
     }
 
     public func pendingMeetingReminderCount() async -> Int {
         await center.pendingNotificationRequests()
-            .filter { $0.identifier.hasPrefix(Self.meetingIdentifierPrefix) }
+            .map(\.identifier)
+            .filter { Self.isMeetingReminderIdentifier($0) }
             .count
     }
 }

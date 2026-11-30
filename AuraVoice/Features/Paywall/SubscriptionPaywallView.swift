@@ -70,6 +70,16 @@ public final class PaywallViewModel {
     /// gerçek yetkilendirme sunucunun imzaladığı dakika biletiyle geliyor
     /// (`SecureTicketStore`). Bu satır, mağaza doğrulaması ile bilet arasındaki
     /// gecikmede kullanıcının beklememesi için.
+    ///
+    /// `setPlan` tekrarlanabilir: plan zaten bu değerlerdeyse bakiyeye ve
+    /// döneme dokunmuyor. Eskiden her çağrı iki havuzu tam plana dolduruyordu
+    /// ve dakikası biten abone "geri yükle"ye basarak sınırsız dolum alırdı.
+    ///
+    /// Bilinen eksik: abonelik bittiğinde planı ücretsize indiren yol yok.
+    /// Bugünkü yerel sağlayıcı `activePlanID` için HER ZAMAN ücretsiz planı
+    /// döndürüyor; o sinyale bakıp plan indirmek, sunucu senkronunun yazdığı
+    /// planı her paywall açılışında ezerdi. İniş gerçek mağaza sağlayıcısı ya
+    /// da sunucu senkronu (`QuotaManager.apply`) bağlandığında oradan gelmeli.
     private func apply(_ outcome: PurchaseOutcome) {
         switch outcome {
         case let .purchased(planID, offlineMinutes, onlineMinutes):
@@ -80,7 +90,13 @@ public final class PaywallViewModel {
 
         case let .restored(planID, offlineMinutes, onlineMinutes):
             activePlanID = planID
-            _ = quotaManager.setPlan(offlineMinutes: offlineMinutes, onlineMinutes: onlineMinutes)
+            // Dönem yerinde kalıyor: geri yüklenen abonelik zaten sürüyordu,
+            // bugün yeni bir fatura dönemi başlamadı.
+            _ = quotaManager.setPlan(
+                offlineMinutes: offlineMinutes,
+                onlineMinutes: onlineMinutes,
+                startsNewPeriod: false
+            )
             renewalDate = quotaManager.nextRenewalDate()
             message = String(localized: "Aboneliğin geri yüklendi.")
 

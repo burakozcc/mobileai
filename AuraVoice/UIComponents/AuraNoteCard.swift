@@ -103,6 +103,28 @@ public struct AuraNoteCard: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(note.title), \(AuraFormat.clock(note.durationSeconds))")
+        // Açık etiket birleştirilmiş çocukların YERİNİ alıyor: "İşlenemedi"
+        // rozeti ve önizleme satırı VoiceOver'da hiç okunmuyordu. Başarısız
+        // bir not, gören kullanıcıya amber rozetle haber verilirken ekran
+        // okuyucuda sıradan bir not gibi duyuluyordu.
+        .accessibilityValue(Self.voiceOverValue(for: note))
+    }
+
+    /// Kartın VoiceOver değeri: (varsa) işleme durumu, ardından önizleme.
+    ///
+    /// Durum ÖNCE: kullanıcı listeyi hızla gezerken ilk duyduğu şey "işlenemedi"
+    /// olmalı, uzun bir özet cümlesinin sonunda değil.
+    static func voiceOverValue(for note: NoteSummary) -> String {
+        var parts: [String] = []
+        if note.processingState.isPending {
+            parts.append(note.processingState.label)
+        }
+        // Başarısız notta önizleme zaten sebebi taşıyor (`failureReason`).
+        let preview = note.previewLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !preview.isEmpty {
+            parts.append(preview)
+        }
+        return parts.joined(separator: ", ")
     }
 }
 
@@ -113,17 +135,31 @@ public struct AuraSectionTitle: View {
 
     private let text: String
     private let actionTitle: String?
+    private let trailingText: String?
     private let action: (() -> Void)?
 
-    public init(_ text: String, actionTitle: String? = nil, action: (() -> Void)? = nil) {
+    /// - Parameter trailingText: Karşı kenarda duran EYLEMSİZ bilgi (ör.
+    ///   "3 hatırlatma"). `actionTitle` gerçek bir düğme çiziyor; yapacak bir
+    ///   şeyi olmayan sayaç için o yol, dokunulabilen ve VoiceOver'da "düğme"
+    ///   diye okunan ölü bir kontrol üretiyordu.
+    public init(
+        _ text: String,
+        actionTitle: String? = nil,
+        trailingText: String? = nil,
+        action: (() -> Void)? = nil
+    ) {
         self.text = text
         self.actionTitle = actionTitle
+        self.trailingText = trailingText
         self.action = action
     }
 
     public var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(text.uppercased())
+            // Yerel ayarlı büyük harf. Düz `uppercased()` yerel ayardan
+            // bağımsız ve 'i'yi 'I' yapıyor: kaynak dil Türkçe olduğu hâlde
+            // "Sistem Durumu" → "SISTEM DURUMU", "İzinler" → "İZINLER" çıkıyordu.
+            Text(AuraFormat.caps(text))
                 .font(AuraFont.labelCaps)
                 .tracking(AuraFont.trackingSafe(1.2))
                 .foregroundStyle(AuraTheme.onSurfaceVariant)
@@ -132,6 +168,10 @@ public struct AuraSectionTitle: View {
 
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
+                    .font(AuraFont.labelCaps)
+                    .foregroundStyle(AuraTheme.primary)
+            } else if let trailingText {
+                Text(trailingText)
                     .font(AuraFont.labelCaps)
                     .foregroundStyle(AuraTheme.primary)
             }

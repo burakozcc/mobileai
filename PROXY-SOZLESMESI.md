@@ -32,44 +32,102 @@ yüzeyidir, anahtarın deposu değil.
 | | |
 |---|---|
 | Taban adres | `Info.plist` → `AuraCloudProxyBaseURL` |
-| Şema | **Yalnızca `https`**. `http` başlayan adres reddediliyor, rota BYOK'a düşüyor. |
+| Şema | **Yalnızca `https`**. `http` başlayan adres reddediliyor, rota `.userProvidedKey`e (yalnız geliştirme rotası) düşüyor. |
 | Kimlik | Her istekte `Authorization: Bearer <oturum-jetonu>` |
-| Zaman aşımı | Sağlayıcı geçişinde **120 sn**, kurumsal uç noktalarda **30 sn** |
+| Zaman aşımı | Sağlayıcı geçişinde **120 sn**, kurumsal uç noktalarda **30 sn**, `POST /v1/quota/sync` **30 sn** |
 
 Taban adres tanımlı değilse `CloudRoute.makeDefault()` `.userProvidedKey`
 döner ve uygulama proxy'ye hiç gitmez. **Bugünkü durum bu** — adres
 `project.yml` içinde yok, dolayısıyla bulut modu uçtan uca çalışmıyor.
+`.userProvidedKey` rotasında anahtarı girecek bir arayüz bilinçli olarak yok;
+bu yüzden o rotada bulut modu kullanılamaz (`CloudRequestBuilder.isCloudReady`
+`false`).
 
-Kaynak: `CloudCredentialValidator.swift:69-79`, `CloudCredentials.swift` →
-`CloudRequestBuilder.makeRequest`.
+Kaynak: `CloudCredentialValidator.swift` → `CloudRoute.makeDefault`,
+`CloudCredentials.swift` → `CloudRequestBuilder.makeRequest`,
+`QuotaSyncService.swift` (senkron zaman aşımı).
 
 ### 2.1 Yeniden deneme — sunucunun bilmesi şart
 
-İstemci şu durum kodlarında **kendiliğinden 3 kez** deniyor:
+İstemci (`CloudHTTP.perform`) bir isteği **ilk istek dahil en çok 3 kez**
+gönderiyor, yani en çok **2 tekrar**. Tekrar iki durumda yapılıyor:
 
-```
-408, 409, 429, 500, 502, 503, 504, 529
-```
+- **Durum kodları:**
 
-Kaynak: `CloudHTTP.swift:14-16`.
+  ```
+  408, 409, 429, 500, 502, 503, 504, 529
+  ```
+
+- **Taşıma hataları:** zaman aşımı, bağlantı kopması ve diğer ağ hataları.
+  İstisnalar: "internet yok" (`notConnectedToInternet`) tekrar edilmiyor;
+  kullanıcının iptali hiç tekrar edilmiyor ve hata sayılmıyor.
+
+Tekrarlar arasındaki bekleme: sunucu `retry-after` (saniye) gönderdiyse o
+— en çok **30 sn**; göndermediyse **1 sn**, sonra **2 sn**.
+
+Kaynak: `CloudHTTP.swift` → `retryableStatusCodes`, `perform`, `backoffSeconds`.
 
 Bunun iki sonucu var ve ikisi de sunucuyu bağlıyor:
 
-1. **Bu kodları dönen her uç nokta idempotent olmalı.** Aynı ses üç kez
-   işlenip üç kez dakika düşerse kullanıcı bir kaydı üç kez ödemiş olur.
-   Sunucu istek kimliğine göre tekilleştirmeli.
+1. **Her sağlayıcı geçişi idempotent olmalı.** Tekrar yalnızca hata
+   kodlarında değil zaman aşımında da yapılıyor: 25 MB'lık bir yükleme
+   sunucuda bitmiş ama yanıt istemciye ulaşmamış olabilir. Aynı ses iki kez
+   ölçülürse kullanıcı bir kaydı iki kez ödemiş olur. Tekilleştirme anahtarı
+   §2.2'de.
 2. **Kota tükenmesi bu kodlardan biriyle bildirilmemeli.** Gerekçesi §7.1'de.
 
 Kurumsal uç noktalarda yeniden deneme **yok** (`maxAttempts: 1`).
+`POST /v1/quota/sync` varsayılanı kullanıyor (3 deneme); kümülatif sayaç
+sayesinde tekrarı zararsız (§5.3).
+
+### 2.2 İş kimliği başlıkları
+
+Proxy rotasındaki her sağlayıcı geçişi isteği şu üç başlığı taşıyor.
+Doğrudan-sağlayıcı (geliştirme) rotasında ve kurumsal uç noktalarda
+**gönderilmiyor**.
+
+| Başlık | Değer |
+|---|---|
+| `X-Aura-Job-Id` | Bir kaydın bir işleme denemesi için üretilen UUID. Aynı kaydın bütün ses parçaları ve özet isteği **aynı** kimliği taşır. Kullanıcı "Tekrar dene" derse yeni kimlik üretilir. |
+| `X-Aura-Part` | Ses parçası için `i/n` — 1'den başlar, ör. `2/5`; tek parçalı kayıtta `1/1`. Özet isteği için `summary`. |
+| `X-Aura-Attempt` | Aynı isteğin kaçıncı gönderimi: `1`, `2`, `3`. |
+
+Kurallar:
+
+- **Tekilleştirme anahtarı `X-Aura-Job-Id` + `X-Aura-Part`.** Aynı anahtarla
+  ikinci kez gelen istek yeniden ölçülmez; mümkünse ilk yanıt yeniden
+  döndürülür. `X-Aura-Attempt` yalnızca günlük ve teşhis içindir, anahtarın
+  parçası değildir.
+- Bu başlıklar sağlayıcıya **iletilmemeli**.
+- Ölçüm de bu kimlik üzerinden yapılır (§5.2).
+
+Kaynak: `CloudCredentials.swift` → `CloudJobTag`,
+`CloudRequestBuilder.makeRequest`; `OnlineProcessingEngine.process`.
 
 ---
 
 ## 3. Sağlayıcı geçişi
 
-Sunucunun asıl işi: isteği al, `Authorization` başlığını gerçek sağlayıcı
-anahtarıyla değiştir, ilet, yanıtı **olduğu gibi** geri ver.
+Sunucunun asıl işi: isteği al, oturum jetonunu doğrula, kimlik başlığını
+gerçek sağlayıcı anahtarıyla değiştir (sağlayıcıya göre farklı, aşağıda),
+`X-Aura-*` başlıklarını sil, ilet, yanıtı **olduğu gibi** geri ver.
 
-Yol şöyle kuruluyor: `taban + sağlayıcı öneki + istemci yolu`.
+| Sağlayıcı | İstemciden gelen | Sunucunun sağlayıcıya ileteceği |
+|---|---|---|
+| Groq | `Authorization: Bearer <oturum-jetonu>` | `Authorization: Bearer <Groq anahtarı>` |
+| Anthropic | `Authorization: Bearer <oturum-jetonu>`, `anthropic-version: 2023-06-01` | `Authorization` **silinir**, `x-api-key: <Anthropic anahtarı>` eklenir; `anthropic-version` **olduğu gibi** geçer |
+
+Anthropic anahtarı `Authorization`da değil `x-api-key` başlığında bekliyor ve
+`anthropic-version` zorunlu. Sürümü istemci gönderiyor çünkü gövdeyi o sürüme
+göre kuran istemci; sunucu sürüm başlığını ezmemeli ya da kendisi
+uydurmamalı, yoksa gövde ile sürüm iki ayrı yerde yaşayıp sessizce ayrışır.
+Kaynak: `CloudRequestBuilder.makeRequest`, `CloudRequestBuilder.anthropicVersion`.
+
+Yol şöyle kuruluyor: `taban + sağlayıcı öneki + istemci yolu`, parçalar
+**tek eğik çizgiyle** birleştirilerek. Taban adresin sonundaki `/` ya da kendi
+alt yolu sonucu bozmuyor: `https://api.ornek.com/aura/` tabanı
+`https://api.ornek.com/aura/v1/proxy/groq/v1/audio/transcriptions` üretir.
+Kaynak: `CloudRequestBuilder.url(base:appending:)`.
 
 ### 3.1 Deşifre — Groq
 
@@ -77,7 +135,15 @@ Yol şöyle kuruluyor: `taban + sağlayıcı öneki + istemci yolu`.
 POST {taban}/v1/proxy/groq/v1/audio/transcriptions
 Authorization: Bearer <oturum-jetonu>
 Content-Type: multipart/form-data; boundary=AuraVoice-<UUID>
+X-Aura-Job-Id: <UUID>
+X-Aura-Part: 1/1
+X-Aura-Attempt: 1
 ```
+
+Uzun kayıt 25 MB sınırına sığmazsa istemci önce AAC'ye sıkıştırıyor, o da
+yetmezse 1,5 sn bindirmeli parçalara bölüp parçaları **sırayla** gönderiyor
+(`AudioUploadPreparer`, `AudioUploadPlanner`). Her parça ayrı bir istek;
+ortak `X-Aura-Job-Id` ile bağlı.
 
 Multipart alanları:
 
@@ -96,14 +162,20 @@ Yanıt, Groq'un `verbose_json` biçimi olduğu gibi bekleniyor:
 ```
 
 İstemci `segments` alanını zaman eksenli transkript için kullanıyor; düşürme.
-Kaynak: `CloudASRClient.swift:95-135`.
+`language` alanı Whisper'ın tam dil adı ("turkish") ya da kod ("tr") olabilir;
+istemci ikisini de çözüyor. Kaynak: `CloudASRClient.transcribe`, `parse`,
+`normalizeLanguage`.
 
 ### 3.2 Özetleme — Anthropic
 
 ```
 POST {taban}/v1/proxy/anthropic/v1/messages
 Authorization: Bearer <oturum-jetonu>
+anthropic-version: 2023-06-01
 Content-Type: application/json
+X-Aura-Job-Id: <deşifre parçalarıyla AYNI UUID>
+X-Aura-Part: summary
+X-Aura-Attempt: 1
 ```
 
 ```json
@@ -124,14 +196,22 @@ yanıtı kırpmamalı.
 
 **Anthropic'in reddi HTTP 200 ile geliyor** — gövde 200 ama `content` boş.
 İstemci bunu ayrıca yakalıyor (`cloudRefused`). Sunucu 200'ü olduğu gibi
-geçirmeli, kendi hatasına çevirmemeli. Kaynak: `CloudLLMClient.swift:150-190`.
+geçirmeli, kendi hatasına çevirmemeli. Kaynak: `CloudLLMClient.summarize`.
 
 ### 3.3 Geçişte sunucunun sorumluluğu
 
 - Gerçek sağlayıcı anahtarını **yalnızca sunucu** bilir.
-- İstek **bulut havuzundan** ölçülür (§5).
+- İş **bulut havuzundan** ölçülür (§5.2) — istek başına değil, iş başına.
 - Yanıt gövdesi değiştirilmez; istemci sağlayıcının biçimini çözüyor.
 - Sağlayıcının durum kodu olduğu gibi aktarılır (§7 haritası buna dayanıyor).
+  Tek istisna sunucunun kendi kota reddi: 402 (§7.1).
+
+### 3.4 `v1/models` — karşılanması gerekmiyor
+
+`GET {taban}/v1/proxy/{sağlayıcı}/v1/models` istemcide **kurulabilen** bir yol
+(`CloudCredentialValidator`), ama uygulamada onu çağıran hiçbir akış yok:
+doğrulayıcı yalnızca doğrudan-sağlayıcı geliştirme rotası için duruyor.
+Sunucunun bu yolu karşılaması gerekmiyor; karşılamazsa hiçbir şey bozulmaz.
 
 ---
 
@@ -161,7 +241,12 @@ veremiyorsan yüzey hiç açılmıyor.
 - Anahtar **gövdede**, URL'de değil. Günlüğe yazma.
 - Yanıtta yalnızca maskeli kuyruk dönüyor; tam anahtar asla geri verilmiyor.
 - **Hata metinleri anahtarı yankılamamalı.** İstemci sunucunun hata metnini
-  doğrudan kullanıcıya gösteriyor.
+  doğrudan kullanıcıya gösteriyor (biçimi §7.2).
+- **Geçersiz anahtarı 400 ya da 422 ile bildir, 401/403 ile değil.** İstemci
+  401/403'te sunucunun metnini göstermiyor, kendi sabit metnini ("oturumun
+  düşmüş olabilir") gösteriyor; "anahtar biçimi geçersiz" gibi bir gerekçe
+  ancak 400/422 gövdesinde kullanıcıya ulaşır. 401/403 yalnızca oturum
+  jetonu ya da hesap yetkisi sorunları için.
 - `provider`: `anthropic` | `groq`.
 
 ### `GET /v1/org/credentials`
@@ -197,15 +282,42 @@ alıyor. Cihazda güvenilir saat kaynağı yok; gerçek savunma imzalı bilet (�
 ### 5.2 Bulut havuzu — sunucu yetkili
 
 Her sağlayıcı geçişi sunucudan geçtiği için bulut dakikasının **tek doğru
-sayacı sunucu**. Sunucu her istekte:
+sayacı sunucu**. Sunucu her **işte** (`X-Aura-Job-Id`, §2.2):
 
-1. Kullanıcının bulut bakiyesini kontrol eder.
+1. Kullanıcının bulut bakiyesini **işin ilk parçasında** kontrol eder;
+   yetmiyorsa 402 döner (§7.1). Kabul edilmiş bir işin sonraki parçaları ve
+   özet isteği kota gerekçesiyle **reddedilmemeli** — aksi halde kullanıcı
+   yarım kalan bir iş için öder.
 2. İşi yapar.
 3. **Gerçekleşen** süreyi düşer (istemcinin beyanını değil).
 
-İstemcinin faturalandırma birimi **6 saniye**, yukarı yuvarlanıyor
-(`ProcessingRouter.billingIncrementSeconds`). Sunucu aynı birimi kullanmalı,
-yoksa iki taraf sürekli birkaç saniye ayrışır.
+#### Ölçüm birimi iş, istek değil
+
+İstemci bir kaydı **tek seferde** faturalıyor: kaydın süresi, 6 saniyeye
+yukarı yuvarlanmış (`ProcessingRouter.billingIncrementSeconds`,
+`billableSeconds`). Sunucu aynı sonuca varmak için:
+
+- **İş başına bir kez yuvarlar**, parça başına değil. Parça başına
+  yuvarlansaydı n parçalı bir kayıt n kez yukarı yuvarlanır ve iki sayaç her
+  uzun kayıtta ayrışırdı.
+- **Bindirmeyi saymaz.** Komşu parçalar **1,5 sn** üst üste biniyor
+  (`AudioUploadPlanner.overlapSeconds`). Net süre:
+  `parça sürelerinin toplamı − (n − 1) × 1,5 sn`.
+- **Özet isteğini (`X-Aura-Part: summary`) ölçmez.** Süre bilgisi taşımıyor;
+  istemci de onu ayrıca faturalamıyor.
+- **Tamamlanmayan işi ölçmez.** Bir iş, `n/n` dahil bütün ses parçaları 2xx
+  aldığında tamamlanmış sayılır. Bir parça kalıcı olarak başarısız olursa
+  istemci kaydı cihaz içi motorda işleyip **cihaz içi havuzdan** faturalıyor
+  (§7). Sunucu aynı işin önceki parçalarını bulut havuzundan da düşerse
+  kullanıcı tek kayıt için **iki havuzdan** öder. Sağlayıcıya ödenen o
+  parçaların maliyeti sunucuda kalır. Bu bir ürün kararı; değiştirilecekse
+  istemcinin yedek faturalaması da birlikte değişmeli
+  (`ProcessingRouter.run`).
+
+Bilinen küçük ayrışma: bütün parçalar bittikten **sonra** kullanıcı
+"VAZGEÇ" derse sunucu işi ölçer, istemci düşmez. Senkronda bulut havuzu için
+geçerli `max(kendi ölçümü, bildirilen)` kuralı (§5.3) bu durumda sunucunun
+ölçümünü geçerli kılar.
 
 ### 5.3 Cihaz içi havuz — sunucu yalnızca verir
 
@@ -245,14 +357,35 @@ dayandığı için kesin değil; doğru değeri göndermek sunucunun işi.
 kadar harcadım" diyor. Sunucu bakiyeyi `verilen − bildirilen` olarak hesaplıyor.
 
 Bu, sözleşmenin en önemli maddesi ve §2.1'in doğrudan sonucu: istemci
-408/409/429/5xx kodlarında kendiliğinden üç kez deniyor. Delta gönderilseydi
+408/409/429/5xx kodlarında ve zaman aşımında aynı isteği toplam üç kez
+gönderebiliyor. Delta gönderilseydi
 aynı harcama birkaç kez düşerdi ya da yanıt kaybolunca hiç düşmezdi. Kümülatif
 sayaçta tekrar zararsız — **sunucu gördüğü en yüksek değeri saklamalı**, asla
 toplama yapmamalı.
 
-Sayacın geri gitmesi (uygulama silinip yeniden kurulmuş, cihaz kimliği
-değişmiş) **alacak affı sayılmamalı**: sunucu kendi yüksek su seviyesini
-koruyup düşük geleni yok saymalı.
+Sayacın geri gitmesi **alacak affı sayılmamalı**: sunucu kendi yüksek su
+seviyesini koruyup düşük geleni yok saymalı. Sayaç ancak Keychain silinince
+geri gider (cihaz sıfırlanmış ya da başka bir cihaza yedekten dönülmüş —
+öğeler `…ThisDeviceOnly` olduğu için yedekle taşınmıyor).
+
+**Yeniden kurulum sayacı geri götürmüyor; cihaz kimliğini değiştiriyor.**
+Sayaç Keychain'de duruyor (`KeychainQuotaStorage`) ve iOS'ta Keychain öğeleri
+uygulama silinince **kalıyor**. `deviceId` ise bugün `identifierForVendor`
+(`DeviceSubject.current()`) ve yeniden kurulumda değişebiliyor. Yani gerçek
+durum şu: **aynı ömür boyu sayaç yeni bir `deviceId` altında gelir.** Sunucu
+yüksek su seviyesini `deviceId` başına tutup hesabın tüketimini cihazların
+toplamı olarak hesaplarsa aynı tüketimi iki kez sayar ve kullanıcı dakika
+kaybeder.
+
+Kalıcı çözüm istemcide: sayaçla aynı ömre sahip, Keychain'de saklanan
+rastgele bir kurulum kimliği `deviceId` olarak gönderilmeli (§10). O gelene
+kadar sunucu, bir hesapta **sıfırdan büyük sayaçla ilk kez görünen** bir
+`deviceId`'yi bu durumun olası işareti saymalı ve onu kendiliğinden toplama
+katmamalı.
+
+`deviceId` değeri `"unknown-device"` olabilir (`identifierForVendor`
+alınamadığında). Farklı cihazlar bu aynı değeri gönderebilir; sunucu onu tekil
+bir cihaz kimliği saymamalı.
 
 **`acceptedConsumedSeconds`** sunucunun aldığını onayladığı değer. Cihaz bunu
 "bildirildi" işareti olarak saklıyor; aradaki fark bir sonraki senkronda
@@ -360,40 +493,77 @@ Kaynak: `MinuteTicket.swift`, `SecureTicketStore.swift`.
 İstemcinin durum kodlarını nasıl yorumladığı (`CloudHTTP.mapError`) ve **her
 yorumun sonucu**:
 
-| Kod | İstemci hatası | Yeniden dener | Cihaz içi motora düşer |
-|---|---|---|---|
-| 401, 403 | `cloudAuthenticationFailed` | hayır | **hayır** |
-| 413 | `engineFailure` ("istek çok büyük") | hayır | evet |
-| 429 | `cloudRateLimited` | **evet, 3 kez** | evet |
-| 5xx | `engineFailure` | **evet, 3 kez** | evet |
-| diğer | `engineFailure` | hayır | evet |
+"Yeniden dener: evet" her satırda aynı anlama geliyor: **ilk istek dahil
+toplam 3 deneme** (2 tekrar), bekleme §2.1'deki gibi.
+
+| Kod / durum | İstemci hatası | Kullanıcının gördüğü metin | Yeniden dener | Cihaz içi motora düşer |
+|---|---|---|---|---|
+| 401, 403 | `cloudAuthenticationFailed` | istemcinin sabit metni | hayır | **hayır** |
+| 402 | `cloudQuotaExhausted` | istemcinin sabit metni | **hayır** | **hayır** (§7.1) |
+| 408, 409 | `engineFailure` | sunucunun metni (§7.2) | evet | evet |
+| 413 | `engineFailure` ("istek çok büyük") | istemcinin sabit metni | hayır | evet |
+| 429 | `cloudRateLimited` | istemcinin sabit metni | evet | evet |
+| 5xx (529 dahil) | `engineFailure` | istemcinin sabit metni | evet (500, 502, 503, 504, 529) | evet |
+| diğer 4xx | `engineFailure` | sunucunun metni (§7.2) | hayır | evet |
+| zaman aşımı, bağlantı kopması | `engineFailure` / `networkUnavailable` | istemcinin sabit metni | evet | evet |
+| internet yok | `networkUnavailable` | istemcinin sabit metni | hayır | evet |
+
+Kaynak: `CloudHTTP.mapError`, `CloudHTTP.perform`,
+`ProcessingRouter.isRecoverableCloudFailure`.
 
 "Cihaz içi motora düşer" sütunu kritik: düşen istek cihaz içi motorda
-işleniyor ve **cihaz içi havuzdan** faturalanıyor.
+işleniyor ve **cihaz içi havuzdan** faturalanıyor. Düşmek için ayrıca cihaz
+içi modelin kurulu ve cihaz içi bakiyenin yeterli olması gerekiyor; değilse
+bulut hatası olduğu gibi kullanıcıya çıkıyor. Düşülen kaydın özetine kalıcı
+bir not yazılıyor: "Bulut işleme tamamlanamadı, bu özet cihaz içinde
+üretildi. Ses buluta gönderilmiş olabilir." — ses, hata gelmeden önce
+sağlayıcıya ulaşmış olabileceği için.
 
-### 7.1 Kota tükenmesi için ayrı kod gerekiyor
+**Özet aşaması ayrı.** Deşifre başarıyla alındıktan sonra özet isteği hata
+verirse kayıt cihaz içi motora düşmüyor: deşifre korunuyor, özet cihaz içi
+çıkarımsal özetleyiciyle üretiliyor, özete görünür bir not ekleniyor ve kayıt
+**bulut havuzundan** faturalanıyor (pahalı iş, deşifre, bulutta yapıldı).
+Kaynak: `OnlineProcessingEngine.process`.
 
-Sunucu "bulut dakikan bitti" demek için 429 ya da 5xx kullanırsa şu olur:
+### 7.1 Kota tükenmesi: 402
 
-1. İstemci üç kez daha dener — sunucu üç kez daha reddeder.
+Sunucu "bulut dakikan bitti" demek için 429 ya da 5xx kullansaydı şu olurdu:
+
+1. İstemci iki kez daha dener — sunucu iki kez daha reddeder.
 2. Sonra sessizce cihaz içi motora düşer.
 3. Ve kaydı **cihaz içi havuzdan** faturalar.
 
 Kullanıcı bulut dakikasının bittiğini hiç öğrenmez, cihaz içi dakikası da
-sebepsiz erir. Bu yüzden kota tükenmesi:
+sebepsiz erirdi. Bu yüzden kota tükenmesi **402 Payment Required** ile
+bildirilir; başka hiçbir durum 402 dönmemeli.
 
-- **Yeniden denenen kodlardan biri OLMAMALI** (408/409/429/5xx listesi dışı).
-- Tercihen **402 Payment Required** ya da 4xx içinde ayrı bir kod.
+İstemci tarafı **yazıldı**: 402 → `AuraError.cloudQuotaExhausted`. Yeniden
+denenmiyor (`retryableStatusCodes` dışında) ve `isRecoverableCloudFailure`
+içinde **yedeklenemez** — `insufficientQuota` ile aynı gerekçe. Kullanıcı
+"Bulut dakikan bitti. Offline mod bu kotadan bağımsız çalışır." görüyor.
 
-Bugün istemcide bu kodun bir karşılığı **yok**: `default` dalına düşer,
-`engineFailure` olur ve yine cihaz içi motora düşer — sessizce ama en azından
-tekrar denemeden. Sözleşme kesinleşince istemciye `cloudQuotaExhausted`
-eklenmeli ve `isRecoverableCloudFailure` içinde **yedeklenemez** sayılmalı;
-`insufficientQuota` zaten öyle.
+402 yalnızca işin ilk parçasında beklenir (§5.2). Özet isteğinde gelirse
+deşifre zaten alınmış olduğundan istemci yukarıdaki "özet aşaması" kuralını
+uygular; sunucu bunu yapmamalı.
 
 ### 7.2 Hata gövdesi
 
-İstemci hata gövdesini kullanıcıya gösterebiliyor. İki kural:
+Kanonik biçim — sağlayıcıların (Anthropic, Groq) biçimiyle aynı, böylece tek
+çözücü hepsini okuyor:
+
+```json
+{ "error": { "message": "Anahtar biçimi geçersiz.", "code": "invalid_key" } }
+```
+
+İstemci (`CloudHTTP.extractMessage`) `{"error":"…"}` (düz dizge) ve
+`{"message":"…"}` biçimlerini de okuyor, ama sunucunun üretmesi gereken
+yukarıdaki. `code` makine içindir; istemci bugün onu okumuyor.
+
+Sunucunun metni kullanıcıya **yalnızca** tablodaki "sunucunun metni"
+satırlarında (408, 409 ve diğer 4xx) ulaşıyor. 401/403/402/413/429/5xx'te
+istemci kendi sabit metnini gösteriyor; o kodlarda gerekçe yazmak işe yaramaz.
+
+İki kural:
 
 - Sağlayıcı anahtarını, oturum jetonunu ya da kurumsal anahtarı **yankılama**.
 - Metin son kullanıcıya gösterilebilir olmalı; yığın izi gönderme.
@@ -425,8 +595,10 @@ POST /v1/session
 ```
 
 Karara bağlanması gerekenler: jeton ömrü, yenileme (401 alınca sessiz yenileme
-mi, kullanıcıya mı sorulacak), ve cihaz kimliğinin uygulama silinince
-değişmesinin hesaba nasıl bağlanacağı.
+mi, kullanıcıya mı sorulacak), ve cihaz kimliği. Bugünkü `deviceId`
+(`identifierForVendor`) yeniden kurulumda değişebiliyor, Keychain'deki kota
+sayacı ise değişmiyor (§5.3); jeton akışı da aynı kalıcı kurulum kimliğini
+kullanmalı.
 
 ### 8.2 Bilet dağıtımı
 
@@ -465,7 +637,11 @@ Sunucu geldiğinde uygulamada şunlar gerekiyor:
 - `project.yml` → `Info.plist` içine `AuraCloudProxyBaseURL` eklenmesi.
 - `AuraTicketPublicKey`'in doldurulması.
 - Oturum jetonu akışının yazılması (§8.1) — **bugün hiç yok**.
-- `cloudQuotaExhausted` hatasının eklenmesi ve yedeklenemez sayılması (§7.1).
+- Senkron için Keychain'de saklanan kalıcı kurulum kimliği (§5.3) — bugün
+  `deviceId` yeniden kurulumda değişebilen `identifierForVendor`.
+- ~~`cloudQuotaExhausted` hatasının eklenmesi ve yedeklenemez sayılması
+  (§7.1)~~ — **yazıldı** (402).
+- ~~İş kimliği başlıkları (§2.2)~~ — **yazıldı**.
 - ~~Çevrimdışı kullanımın raporlanması (§5.3)~~ — **yazıldı** (`QuotaSyncService`).
   Proxy adresi tanımlanana kadar servis `nil` kalıyor ve tüketim sayacı
   birikiyor; sunucu geldiğinde tek senkronla geçmiş tüketim de bildiriliyor.

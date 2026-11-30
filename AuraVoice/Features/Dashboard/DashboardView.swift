@@ -8,11 +8,13 @@
 
 import SwiftUI
 import EventKit
+import UIKit
 
 public struct DashboardView: View {
 
     @State private var viewModel = DashboardViewModel()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.openURL) private var openURL
 
     public init() {}
 
@@ -109,8 +111,13 @@ public struct DashboardView: View {
 
     private var topBar: some View {
         HStack {
+            // Yalnızca mod göstergesi; eylemi yok. Dokunmaya kapalı olması
+            // VoiceOver'ı durdurmuyordu: erişilebilirlik ağacında etiketsiz,
+            // basılınca hiçbir şey yapmayan bir "düğme" olarak okunuyordu.
+            // Seçili mod zaten mod kartında "seçili" olarak duyuruluyor.
             circleButton(icon: viewModel.mode == .offlineZeroCloud ? "lock.fill" : "cloud.fill", tint: accent) {}
                 .allowsHitTesting(false)
+                .accessibilityHidden(true)
 
             Spacer()
 
@@ -196,6 +203,10 @@ public struct DashboardView: View {
                 }
             }
             .frame(width: 192, height: 192)
+            // Halka sabit çaplı; içindeki etiketler artık metin boyutu ayarıyla
+            // büyüyor. Üst sınır olmadan en büyük boyutlarda çemberin dışına
+            // taşarlardı. Aynı bilgi halkanın altındaki satırda sınırsız büyüyor.
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .padding(.top, AuraTheme.Spacing.stackSM)
             .accessibilityElement()
             .accessibilityLabel("Kalan dakika")
@@ -264,10 +275,9 @@ public struct DashboardView: View {
         let tint = AuraTheme.accent(for: mode)
         // Online kartı da artık gerçeği söylüyor: eskiden koşulsuz "hazır"
         // sayılıyordu ve uçak modundaki kullanıcı 45 dakika kaydettikten sonra
-        // duvara tosluyordu.
-        let isReady = mode == .onlineCloudFast
-            ? !viewModel.networkReachability.isDefinitelyOffline
-            : viewModel.isOfflineModelReady
+        // duvara tosluyordu. Ağ tek başına yetmiyor: bulut erişimi hiç
+        // kurulmamışken de "Hazır" yazıyordu. Kural view model'de tek yerde.
+        let readiness = viewModel.readiness(for: mode)
 
         return Button {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
@@ -294,55 +304,48 @@ public struct DashboardView: View {
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
 
-                statusChip(mode: mode, isReady: isReady, tint: tint)
+                statusChip(readiness, tint: tint)
             }
             .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
             .padding(AuraTheme.Spacing.stackMD)
             .glassSurface(borderColor: isSelected ? tint.opacity(0.30) : AuraTheme.hairline)
             .auraGlow(isSelected ? tint : .clear, radius: 20, opacity: isSelected ? 0.15 : 0)
+            // Seçilemeyen kart soluk: dokununca yalnız nedenini söylüyor.
+            .opacity(readiness == .cloudUnavailable ? 0.6 : 1)
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.selection, trigger: isSelected)
         .accessibilityLabel("\(mode.title) modu")
+        // Etiket çocukların yerini aldığı için çipteki durum ("Model gerekli",
+        // "Bağlantı yok") VoiceOver'da hiç okunmuyordu.
+        .accessibilityValue(readiness.label)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
     }
 
-    @ViewBuilder
-    private func statusChip(mode: ProcessingMode, isReady: Bool, tint: Color) -> some View {
-        if mode == .offlineZeroCloud {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(isReady ? tint : AuraTheme.warning)
-                    .frame(width: 6, height: 6)
-                Text(isReady ? "Kurulu" : "Model gerekli")
-                    .font(AuraFont.labelCaps)
-                    .tracking(AuraFont.labelCapsTracking)
-            }
-            .foregroundStyle(isReady ? tint : AuraTheme.warning)
-            .padding(.horizontal, AuraTheme.Spacing.stackSM)
-            .padding(.vertical, 4)
-            .background { Capsule().fill((isReady ? tint : AuraTheme.warning).opacity(0.10)) }
-            .overlay { Capsule().strokeBorder((isReady ? tint : AuraTheme.warning).opacity(0.20), lineWidth: 1) }
-        } else {
-            // Kural tek yerde: `isReady` zaten `modeCard` içinde ağ durumundan
-            // hesaplanıyor. Burada yeniden hesaplamak iki ifadenin birbirinden
-            // bağımsız değişmesine ve derleyicinin uyarmamasına yol açıyordu.
-            let chipTint = isReady ? tint : AuraTheme.warning
+    /// Kural tek yerde: durum `DashboardViewModel.readiness(for:)` içinde
+    /// hesaplanıyor; çip yalnızca çiziyor. Metin, renk ve VoiceOver değeri aynı
+    /// değerden türediği için birbirinden bağımsız değişemiyor.
+    private func statusChip(_ readiness: ModeReadiness, tint: Color) -> some View {
+        // Kullanıcının düzeltebileceği eksik (model, bağlantı) uyarı renginde;
+        // düzeltemeyeceği (bulut bu kurulumda yok) nötr — amber, yapılacak bir
+        // şey varmış gibi okunurdu.
+        let chipTint: Color = readiness.isReady ? tint
+            : readiness == .cloudUnavailable ? AuraTheme.onSurfaceVariant
+            : AuraTheme.warning
 
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(chipTint)
-                    .frame(width: 6, height: 6)
-                Text(isReady ? "Hazır" : "Bağlantı yok")
-                    .font(AuraFont.labelCaps)
-                    .tracking(AuraFont.labelCapsTracking)
-            }
-            .foregroundStyle(chipTint)
-            .padding(.horizontal, AuraTheme.Spacing.stackSM)
-            .padding(.vertical, 4)
-            .background { Capsule().fill(chipTint.opacity(0.10)) }
-            .overlay { Capsule().strokeBorder(chipTint.opacity(0.20), lineWidth: 1) }
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(chipTint)
+                .frame(width: 6, height: 6)
+            Text(readiness.label)
+                .font(AuraFont.labelCaps)
+                .tracking(AuraFont.labelCapsTracking)
         }
+        .foregroundStyle(chipTint)
+        .padding(.horizontal, AuraTheme.Spacing.stackSM)
+        .padding(.vertical, 4)
+        .background { Capsule().fill(chipTint.opacity(0.10)) }
+        .overlay { Capsule().strokeBorder(chipTint.opacity(0.20), lineWidth: 1) }
     }
 
     // MARK: - Görüşme banner'ı
@@ -388,22 +391,75 @@ public struct DashboardView: View {
     @ViewBuilder
     private var meetingsSection: some View {
         VStack(spacing: AuraTheme.Spacing.stackSM) {
+            // Sayaç bir BİLGİ, eylem değil. Eskiden boş kapanışlı bir düğme
+            // olarak çiziliyordu: dokunulabilen, VoiceOver'da "düğme" diye
+            // okunan ama hiçbir şey yapmayan bir kontrol.
             AuraSectionTitle(
                 String(localized: "Yaklaşan Toplantılar"),
-                actionTitle: viewModel.scheduledReminderCount > 0
+                trailingText: viewModel.scheduledReminderCount > 0
                     ? String(localized: "\(viewModel.scheduledReminderCount) hatırlatma") : nil
-            ) {}
+            )
 
-            if viewModel.calendarStatus != .fullAccess || viewModel.notificationStatus != .authorized {
-                permissionCard
-            } else if viewModel.upcomingMeetings.isEmpty {
-                infoCard(icon: "calendar", text: String(localized: "Önümüzdeki 12 saatte toplantı görünmüyor."))
-            } else {
-                ForEach(viewModel.upcomingMeetings.prefix(3)) { meeting in
-                    meetingRow(meeting)
+            switch viewModel.meetingSectionState {
+            case let .calendarAccessNeeded(viaSystemSettings):
+                permissionCard(viaSystemSettings: viaSystemSettings)
+
+            case let .meetings(reminders):
+                // Takvim izni varsa toplantılar bildirim izninden BAĞIMSIZ
+                // gösteriliyor: kayıt satırdaki düğmeyle elle de başlatılabiliyor.
+                if viewModel.upcomingMeetings.isEmpty {
+                    infoCard(icon: "calendar", text: String(localized: "Önümüzdeki 12 saatte toplantı görünmüyor."))
+                } else {
+                    ForEach(viewModel.upcomingMeetings.prefix(3)) { meeting in
+                        meetingRow(meeting)
+                    }
+                }
+
+                if reminders != .scheduled {
+                    reminderHint(viaSystemSettings: reminders == .viaSystemSettings)
                 }
             }
         }
+    }
+
+    /// Reddedilmiş izin uygulama içinden yeniden sorulamıyor; o durumda
+    /// düğmenin yapabileceği tek dürüst şey sistem Ayarları'nı açmak. Dönüşte
+    /// `scenePhase` tazelemesi yeni durumu okuyor.
+    private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        openURL(url)
+    }
+
+    /// Toplantılar görünüyor ama hatırlatma gönderilemiyor: tek satırlık not.
+    private func reminderHint(viaSystemSettings: Bool) -> some View {
+        HStack(spacing: AuraTheme.Spacing.gutter) {
+            Image(systemName: "bell.slash")
+                .font(.system(size: 16))
+                .foregroundStyle(AuraTheme.onSurfaceVariant)
+
+            Text(String(localized: "Bildirimler kapalı; toplantı öncesi hatırlatma gönderilmiyor."))
+                .font(AuraFont.bodySmall)
+                .foregroundStyle(AuraTheme.onSurfaceVariant)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Spacer(minLength: 0)
+
+            Button {
+                if viaSystemSettings {
+                    openSystemSettings()
+                } else {
+                    Task { await viewModel.enableMeetingTriggers() }
+                }
+            } label: {
+                Text(viaSystemSettings ? String(localized: "AYARLARI AÇ") : String(localized: "İZİN VER"))
+                    .font(AuraFont.labelCaps)
+                    .tracking(AuraFont.labelCapsTracking)
+                    .foregroundStyle(AuraTheme.primary)
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(AuraTheme.Spacing.stackMD)
+        .glassSurface()
     }
 
     private func meetingRow(_ meeting: MeetingCandidate) -> some View {
@@ -414,11 +470,15 @@ public struct DashboardView: View {
                     .font(AuraFont.digitMono)
                     .monospacedDigit()
                     .foregroundStyle(AuraTheme.onSurface)
-                Text(meeting.startDate.formatted(.dateTime.month(.abbreviated)).uppercased())
+                // Yerel ayarlı büyük harf: düz `uppercased()` Türkçede "Nis"i
+                // "NIS", "Eki"yi "EKI" yapıyordu.
+                Text(AuraFormat.caps(meeting.startDate.formatted(.dateTime.month(.abbreviated))))
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(AuraTheme.onSurfaceVariant)
             }
             .frame(width: 48, height: 48)
+            // Kutu sabit 48pt; gün rakamı artık metin boyutuyla büyüyor.
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
             .background {
                 RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
                     .fill(AuraTheme.surfaceContainer)
@@ -471,7 +531,7 @@ public struct DashboardView: View {
         .glassSurface(borderColor: meeting.isOngoing ? AuraTheme.error.opacity(0.30) : AuraTheme.hairline)
     }
 
-    private var permissionCard: some View {
+    private func permissionCard(viaSystemSettings: Bool) -> some View {
         VStack(alignment: .leading, spacing: AuraTheme.Spacing.gutter) {
             HStack(spacing: 6) {
                 Image(systemName: "bell.badge.fill")
@@ -486,10 +546,24 @@ public struct DashboardView: View {
                 .foregroundStyle(AuraTheme.onSurfaceVariant)
                 .fixedSize(horizontal: false, vertical: true)
 
+            if viaSystemSettings {
+                // İzin reddedilmişken "İZİN VER" yalan söylüyordu: sistem
+                // soruyu bir daha göstermiyor, düğme yalnızca aynı uyarıyı
+                // açıyordu ve kart kalıcıydı.
+                Text(String(localized: "Takvim izni kapalı. Ayarlar › AuraVoice üzerinden açabilirsin."))
+                    .font(AuraFont.bodySmall)
+                    .foregroundStyle(AuraTheme.warning)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
             Button {
-                Task { await viewModel.enableMeetingTriggers() }
+                if viaSystemSettings {
+                    openSystemSettings()
+                } else {
+                    Task { await viewModel.enableMeetingTriggers() }
+                }
             } label: {
-                Text("İZİN VER")
+                Text(viaSystemSettings ? String(localized: "AYARLARI AÇ") : String(localized: "İZİN VER"))
                     .font(AuraFont.labelCaps)
                     .tracking(AuraFont.labelCapsTracking)
                     .foregroundStyle(AuraTheme.onPrimaryFixed)
@@ -552,30 +626,36 @@ public struct DashboardView: View {
 
     // MARK: - Kayıt butonu
 
-    /// Kayıt düğmesi üç durumu ayırt ediyor: hazır, kota bitti, model eksik.
-    /// Üçünü tek "kilit" ikonuyla göstermek kullanıcıya ne yapması gerektiğini
-    /// söylemiyordu.
+    /// Kayıt düğmesi dört durumu ayırt ediyor: hazır, kota bitti, model eksik,
+    /// bulut yok. Hepsini tek "kilit" ikonuyla göstermek kullanıcıya ne
+    /// yapması gerektiğini söylemiyordu.
     private enum RecordButtonState {
-        case ready, quotaEmpty, modelMissing
+        case ready, quotaEmpty, modelMissing, cloudUnavailable
 
         var icon: String {
             switch self {
-            case .ready:        return "mic.fill"
-            case .quotaEmpty:   return "lock.fill"
-            case .modelMissing: return "arrow.down.circle.fill"
+            case .ready:            return "mic.fill"
+            case .quotaEmpty:       return "lock.fill"
+            case .modelMissing:     return "arrow.down.circle.fill"
+            case .cloudUnavailable: return "icloud.slash.fill"
             }
         }
 
         var label: String {
             switch self {
-            case .ready:        return String(localized: "Kaydı başlat")
-            case .quotaEmpty:   return String(localized: "Dakika bakiyen bitti")
-            case .modelMissing: return String(localized: "Cihaz içi model indirilmemiş")
+            case .ready:            return String(localized: "Kaydı başlat")
+            case .quotaEmpty:       return String(localized: "Dakika bakiyen bitti")
+            case .modelMissing:     return String(localized: "Cihaz içi model indirilmemiş")
+            case .cloudUnavailable: return String(localized: "Bulut işleme bu sürümde etkin değil")
             }
         }
     }
 
     private var recordButtonState: RecordButtonState {
+        // Bulut erişimi kotadan önce: kapıdaki sırayla aynı. Erişim yokken
+        // "dakikan bitti" demek kullanıcıyı işe yaramayacak bir satın almaya
+        // yönlendirirdi.
+        if viewModel.mode == .onlineCloudFast, !viewModel.isCloudConfigured { return .cloudUnavailable }
         if viewModel.isQuotaEmpty { return .quotaEmpty }
         if viewModel.mode == .offlineZeroCloud, !viewModel.isOfflineModelReady { return .modelMissing }
         return .ready

@@ -215,7 +215,14 @@ public actor QuotaSyncService {
             let data = try await CloudHTTP.perform(request, session: session, provider: "AuraVoice")
             let decoded = try JSONDecoder().decode(QuotaSyncResponse.self, from: data)
 
-            guard quota.apply(decoded.serverState(), now: now) else {
+            // GÖNDERİLEN sayaçlar da veriliyor: sunucunun onayı bunlara
+            // kırpılıyor. Şimdiki sayaca kırpılsaydı, yanıt yoldayken yapılan
+            // harcama hatalı bir yanıtla "bildirildi" sayılıp kaybolurdu.
+            let sent = QuotaReportedUsage(
+                offlineConsumedSeconds: offlineConsumed,
+                onlineConsumedSeconds: onlineConsumed
+            )
+            guard quota.apply(decoded.serverState(), reported: sent, now: now) else {
                 return .failed(AuraError.quotaStorageUnavailable.errorDescription ?? "")
             }
 

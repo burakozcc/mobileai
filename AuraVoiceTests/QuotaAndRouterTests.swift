@@ -117,12 +117,16 @@ struct QuotaManagerTests {
         #expect(abs(manager.getRemainingSeconds(.offline) - 60) < 0.001)
     }
 
-    @Test("Plan yenilemesi iki havuzu da kendi değerine eşitler")
-    func setPlanOverwritesBothLanes() {
+    @Test("Plan yükseltmesi her havuza iki planın farkını ekler")
+    func setPlanAddsDifferenceToBothLanes() {
+        // Plan yazılmamış depo ücretsiz plan sayılıyor (20 / 10 dk). Bakiye
+        // yeni plana EŞİTLENMİYOR, fark kadar artıyor: eşitlenseydi "geri
+        // yükle"ye her basış tam dolum demekti.
         let manager = makeManager(seconds: 5)
         #expect(manager.setPlan(offlineMinutes: 3_000, onlineMinutes: 600))
-        #expect(abs(manager.getRemainingMinutes(.offline) - 3_000) < 0.001)
-        #expect(abs(manager.getRemainingMinutes(.online) - 600) < 0.001)
+        // 5 + (3000 − 20) × 60 ve 5 + (600 − 10) × 60
+        #expect(abs(manager.getRemainingSeconds(.offline) - 178_805) < 0.001)
+        #expect(abs(manager.getRemainingSeconds(.online) - 35_405) < 0.001)
         #expect(manager.planMonthlyMinutes(.offline) == 3_000)
         #expect(manager.planMonthlyMinutes(.online) == 600)
     }
@@ -160,6 +164,12 @@ private struct FailingWriteStorage: QuotaStorage {
     func writeConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool { false }
     func readSyncedConsumedSeconds(_ lane: QuotaLane) -> Double? { nil }
     func writeSyncedConsumedSeconds(_ seconds: Double, lane: QuotaLane) -> Bool { false }
+
+    // Ek kova ve dönem çıpası da yazılamıyor — arızalı Keychain hepsini reddeder.
+    func readTopUpSeconds(_ lane: QuotaLane) -> Double? { nil }
+    func writeTopUpSeconds(_ seconds: Double, lane: QuotaLane) -> Bool { false }
+    func readPeriodAnchor() -> Date? { nil }
+    func writePeriodAnchor(_ date: Date) -> Bool { false }
 }
 
 // MARK: - Router

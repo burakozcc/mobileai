@@ -73,8 +73,10 @@ public struct AuraBadge: View {
                 Image(systemName: systemImage)
                     .font(.system(size: 10, weight: .bold))
             }
+            // Metin stiline bağlı (caption2 = varsayılan ayarda 11pt): sabit
+            // punto, kullanıcının metin boyutu ayarıyla büyümüyordu.
             Text(text)
-                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                .font(.system(.caption2, design: .rounded, weight: .semibold))
                 .lineLimit(1)
         }
         .foregroundStyle(tint)
@@ -108,12 +110,12 @@ public struct AuraSectionHeader: View {
     public var body: some View {
         HStack(alignment: .firstTextBaseline) {
             Text(title)
-                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .font(.system(.subheadline, design: .rounded, weight: .semibold))
                 .foregroundStyle(AuraTheme.textPrimary)
             Spacer(minLength: 8)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(.footnote, design: .default, weight: .medium))
                     .foregroundStyle(AuraTheme.textSecondary)
             }
         }

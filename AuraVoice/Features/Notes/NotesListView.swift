@@ -13,11 +13,22 @@ import SwiftUI
 @Observable
 public final class NotesListViewModel {
 
+    /// Bir seferde yüklenen not sayısı. "Daha fazla" bunu bir dilim artırır.
+    public static let pageSize = 200
+
     public private(set) var notes: [NoteSummary] = []
+    /// Arşivdeki toplam not sayısı (sınırsız sayım).
+    public private(set) var totalCount = 0
     public private(set) var isLoading = false
     public var searchText = ""
     public var modeFilter: ProcessingMode?
     public var errorMessage: String?
+
+    /// Depoda yapılmış son aramanın sonucu ve hangi sorgu için yapıldığı.
+    private var searchResultKey: SearchKey?
+    public private(set) var searchResults: [NoteSummary] = []
+    /// Yüklenecek en çok not (liste ya da arama sonucu).
+    public private(set) var visibleLimit = NotesListViewModel.pageSize
 
     @ObservationIgnored private let repository: any NoteRepository
 
@@ -25,25 +36,49 @@ public final class NotesListViewModel {
         self.repository = repository
     }
 
+    /// Aramayı tanımlayan değer: sorgu ve mod filtresi. Görünüm bunu
+    /// `.task(id:)` ile izleyip değiştiğinde depoda yeniden arıyor.
+    public struct SearchKey: Equatable, Sendable {
+        public let needle: String
+        public let mode: ProcessingMode?
+
+        /// Süzgeç yoksa depoya gitmeye gerek yok; düz liste yeterli.
+        public var isActive: Bool { !needle.isEmpty || mode != nil }
+    }
+
+    public var searchKey: SearchKey {
+        SearchKey(needle: NoteSearch.needle(for: searchText), mode: modeFilter)
+    }
+
     /// Arama ve mod filtresi uygulanmış liste.
+    ///
+    /// Arama DEPODA yapılıyor: eskiden yalnızca `all()` ile gelen en yeni 500
+    /// not bellekte süzülüyordu ve daha eski bir notu ne liste ne arama
+    /// gösteriyordu. Depo sonucu gelene kadar (yazarken) yüklü notlar aynı
+    /// kuralla (`NoteSearch`) anında süzülüyor; sonuç gelince yerine geçiyor.
     public var filtered: [NoteSummary] {
-        var result = notes
+        let key = searchKey
+        guard key.isActive else { return notes }
 
-        if let modeFilter {
-            result = result.filter { $0.mode == modeFilter }
+        if searchResultKey == key {
+            return searchResults
         }
 
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return result }
-
-        // Başlık, özet ve transkriptte ara — kullanıcı "şu cümle geçiyordu"
-        // diye hatırlar, sadece başlıkta aramak yetmez.
-        let needle = MeetingKeywordMatcher.normalize(query)
-        return result.filter { note in
-            MeetingKeywordMatcher.normalize(note.title).contains(needle)
-                || MeetingKeywordMatcher.normalize(note.summaryMarkdown).contains(needle)
-                || MeetingKeywordMatcher.normalize(note.rawTranscript).contains(needle)
+        return notes.filter { note in
+            if let mode = key.mode, note.mode != mode { return false }
+            return NoteSearch.matches(note, needle: key.needle)
         }
+    }
+
+    /// Ekranda olmayan, yüklenebilecek not var mı.
+    public var canLoadMore: Bool {
+        let key = searchKey
+        if key.isActive {
+            // Arama tam `visibleLimit` sonuç döndürdüyse arkasında daha fazlası
+            // olabilir; daha azını döndürdüyse hepsi bu.
+            return searchResultKey == key && searchResults.count >= visibleLimit
+        }
+        return notes.count < totalCount
     }
 
     /// Tarihe göre gruplanmış bölümler.
@@ -72,19 +107,61 @@ public final class NotesListViewModel {
         ].filter { !$0.1.isEmpty }
     }
 
+    /// Listeyi (ve süren bir arama varsa sonuçlarını) depodan yeniden okur.
+    ///
+    /// Ekran her göründüğünde çağrılıyor, detaydan dönüş dahil: detayda
+    /// işaretlenen görev ya da yeniden işlenen not, listedeki kopyayı
+    /// bayatlatıyor ve o kopya bir sonraki açılışta detaya veriliyordu.
     public func refresh() async {
         isLoading = true
         defer { isLoading = false }
         do {
-            notes = try await repository.all()
+            notes = try await repository.page(offset: 0, limit: visibleLimit)
+            totalCount = try await repository.count()
+        } catch {
+            errorMessage = String(localized: "Kayıtlar okunamadı: \(error.localizedDescription)")
+        }
+        if searchKey.isActive {
+            await search()
+        }
+    }
+
+    /// Geçerli sorguyu bütün arşivde arar.
+    public func search() async {
+        let key = searchKey
+        guard key.isActive else {
+            searchResultKey = nil
+            searchResults = []
+            return
+        }
+        do {
+            let results = try await repository.search(
+                matching: searchText,
+                mode: key.mode,
+                limit: visibleLimit
+            )
+            // Beklerken sorgu değiştiyse bu sonuç artık başka bir soruya ait.
+            guard searchKey == key else { return }
+            searchResults = results
+            searchResultKey = key
         } catch {
             errorMessage = String(localized: "Kayıtlar okunamadı: \(error.localizedDescription)")
         }
     }
 
+    /// Bir dilim daha yükler.
+    public func loadMore() async {
+        visibleLimit += Self.pageSize
+        await refresh()
+    }
+
     public func delete(_ note: NoteSummary) async {
         do {
-            notes = try await repository.delete(id: note.id)
+            // Dönen liste `all()`'ın üst sınırlı dilimi; ekranın kendi
+            // dilimiyle karışmasın diye yeniden okunuyor.
+            _ = try await repository.delete(id: note.id)
+            searchResults.removeAll { $0.id == note.id }
+            await refresh()
         } catch {
             errorMessage = String(localized: "Not silinemedi: \(error.localizedDescription)")
         }
@@ -133,6 +210,10 @@ public struct NotesListView: View {
                                     }
                                 }
                             }
+
+                            if viewModel.canLoadMore {
+                                loadMoreButton
+                            }
                         }
 
                         // Sekme çubuğunun altında kalan boşluk.
@@ -144,11 +225,38 @@ public struct NotesListView: View {
                 .scrollIndicators(.hidden)
                 .refreshable { await viewModel.refresh() }
             }
+            // Görev yığının KÖKÜNE bağlı: detaydan geri dönüşte de çalışıyor.
+            // Eskiden NavigationStack'in kendisine bağlıydı ve push/pop onu
+            // tetiklemiyordu; liste bayat kalıyor, bayat kopya detaya geri
+            // veriliyordu.
+            .task { await viewModel.refresh() }
+            // Yazarken her tuşta depoya gitmemek için kısa bekleme; sorgu
+            // değişince önceki görev iptal ediliyor.
+            .task(id: viewModel.searchKey) {
+                guard viewModel.searchKey.isActive else { return }
+                try? await Task.sleep(for: .milliseconds(250))
+                guard !Task.isCancelled else { return }
+                await viewModel.search()
+            }
             .navigationTitle("Notlar")
             .navigationBarTitleDisplayMode(.large)
         }
         .tint(AuraTheme.primary)
-        .task { await viewModel.refresh() }
+    }
+
+    private var loadMoreButton: some View {
+        Button {
+            Task { await viewModel.loadMore() }
+        } label: {
+            Text(String(localized: "Daha fazla göster"))
+                .font(AuraFont.labelCaps)
+                .tracking(AuraFont.labelCapsTracking)
+                .foregroundStyle(AuraTheme.onSurface)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+        }
+        .buttonStyle(.plain)
+        .glassSurface()
     }
 
     // MARK: Arama

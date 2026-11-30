@@ -59,7 +59,15 @@ public protocol EnterpriseAccessProviding: Sendable {
 public enum EnterpriseProvisioningResult: Sendable, Equatable {
     /// Sunucu anahtarı kabul etti. Yalnızca maskeli kuyruk geri geliyor.
     case stored(maskedKey: String)
-    /// Sunucu reddetti (geçersiz anahtar, yetkisiz hesap, kota vb.).
+    /// Sunucu reddetti. Taşınan metin kullanıcıya gösteriliyor.
+    ///
+    /// Metnin KAYNAĞI durum koduna göre değişiyor (`CloudHTTP.mapError`):
+    ///   • 400 / 422 gibi kodlarda sunucunun kendi gerekçesi
+    ///     (`error.message`) — "anahtar biçimi geçersiz" burada görünür.
+    ///   • 401 / 403 / 429 / 5xx'te istemcinin SABİT metni; sunucunun
+    ///     gövdesi gösterilmiyor. Bu yüzden sunucu geçersiz anahtarı 401/403
+    ///     ile DEĞİL 400/422 ile bildirmeli — 401/403 "oturumun düşmüş" diye
+    ///     okunuyor (PROXY-SOZLESMESI.md §4 ve §7.2).
     case rejected(String)
 }
 
@@ -77,11 +85,20 @@ public protocol EnterpriseCredentialProvisioning: Sendable {
 /// Sunucu sözleşmesi:
 ///
 ///   POST   {base}/v1/org/credentials   {"provider":"anthropic","key":"..."}
-///          -> 200 {"masked":"••••••••ab12"} | 4xx {"error":"..."}
+///          -> 200 {"masked":"••••••••ab12"}
+///          | 4xx {"error":{"message":"...","code":"..."}}
 ///   GET    {base}/v1/org/credentials   -> 200 {"anthropic":"••••••••ab12"}
 ///   DELETE {base}/v1/org/credentials/{provider} -> 204
 ///   GET    {base}/v1/org/access
 ///          -> 200 {"canManageProviderKeys":true,"organizationName":"..."}
+///
+/// HATA GÖVDESİ: kanonik biçim `{"error":{"message":"…","code":"…"}}` —
+/// sağlayıcıların (Anthropic, Groq) biçimiyle aynı, böylece tek çözücü
+/// (`CloudHTTP.extractMessage`) hepsini okuyor. Bu yorum eskiden
+/// `{"error":"..."}` (düz dizge) diyordu ve çözücü onu OKUYAMIYORDU:
+/// kullanıcı sunucunun gerekçesi yerine "AuraVoice: HTTP 400" görüyordu.
+/// Çözücü artık düz dizgeyi de kabul ediyor, ama sunucunun üretmesi gereken
+/// biçim nesne olan. Aynı kural PROXY-SOZLESMESI.md §7.2'de yazılı.
 ///
 /// Hepsi `Authorization: Bearer <oturum jetonu>` istiyor. Arka uç henüz
 /// yazılmadı; sözleşme burada sabitlendiği için sunucu tarafı bunu
@@ -174,10 +191,13 @@ public struct ProxyEnterpriseProvisioner: EnterpriseCredentialProvisioning, Ente
     // MARK: Ortak
 
     private func makeRequest(path: String, method: String, body: Data?) throws -> URLRequest {
-        guard let token = store.sessionToken() else {
+        // Boş jeton da eksik: `CloudRequestBuilder` ile aynı kural.
+        guard let token = store.sessionToken(), !token.isEmpty else {
             throw AuraError.cloudCredentialsMissing(provider: "AuraVoice")
         }
-        var request = URLRequest(url: baseURL.appendingPathComponent(path))
+        // Sağlayıcı geçişiyle aynı birleştirici: taban adres "/" ile bitse de
+        // yolda çift eğik çizgi oluşmuyor.
+        var request = URLRequest(url: CloudRequestBuilder.url(base: baseURL, appending: [path]))
         request.httpMethod = method
         request.httpBody = body
         request.timeoutInterval = 30

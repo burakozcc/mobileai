@@ -149,6 +149,65 @@ public enum ProcessingStage: String, Sendable, CaseIterable {
 /// Aşama ve o aşamanın 0...1 ilerlemesi.
 public typealias ProcessingProgress = @Sendable (ProcessingStage, Double) -> Void
 
+/// Özet markdown'ının sonuna görünür "Not" bölümü ekleyen ortak yardımcı.
+///
+/// NEDEN AYRI BİR TİP: aynı bölümü üç yer yazıyor — router (cihaz içine
+/// düşüldü), bulut motoru (bulut özetleme başarısız, cihaz içi özet kullanıldı)
+/// ve bulut özetleyici (özet jeton sınırında kesildi). Son ikisi eskiden
+/// `_( … )_` biçiminde bir meta satırı ekliyordu; `SummaryDocument` o satırı
+/// `meta` alanına atıyor ve hiçbir görünüm `meta`yı çizmiyor. Sonuç: kesilmiş
+/// bulut özeti tam gibi, cihaz içi yedek özet de bulut özeti gibi sunuluyordu.
+/// Üçü de artık buradan geçiyor ve gerçek bir bölüm olarak görünüyor.
+public enum SummaryEngineNote {
+
+    /// Bölüm başlığı. Hesaplanan özellik: `static let` olsaydı dizge ilk
+    /// erişimde donar, sonraki dil değişikliği yansımazdı.
+    ///
+    /// Yalnızca başlık sözcüğü çevriliyor; kalın işaretleri KODDA kalıyor —
+    /// çevirmen bozarsa `SummaryDocument` bölümü tanımazdı.
+    static var heading: String {
+        "**" + String(localized: "Not") + "**"
+    }
+
+    /// `markdown`ın sonuna `text`i tek maddelik (ya da var olan Not bölümüne
+    /// eklenen) bir not olarak yazar.
+    public static func appending(_ text: String, to markdown: String) -> String {
+        // Not TEK madde: araya giren satır sonu maddeyi bölüp devamını
+        // bölümsüz, başıboş bir paragrafa çevirirdi.
+        let line = text
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !line.isEmpty else { return trimmed }
+
+        let bullet = "- " + line
+        guard !trimmed.isEmpty else { return heading + "\n" + bullet }
+
+        // Özet zaten bir Not bölümüyle bitiyorsa ikinci bir başlık açmıyoruz:
+        // arka arkaya iki "Not" kartı aynı şeyin iki kez söylendiği izlenimini
+        // verirdi.
+        if endsWithNoteSection(trimmed) {
+            return trimmed + "\n" + bullet
+        }
+        return trimmed + "\n\n" + heading + "\n" + bullet
+    }
+
+    /// Son bölüm Not bölümü mü (başlıktan sonra yalnızca maddeler geliyor mu).
+    private static func endsWithNoteSection(_ markdown: String) -> Bool {
+        let lines = markdown
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+
+        guard let index = lines.lastIndex(of: heading) else { return false }
+        let tail = lines[lines.index(after: index)...]
+        return !tail.isEmpty && tail.allSatisfy { $0.hasPrefix("- ") }
+    }
+}
+
 public extension ProcessingResult {
 
     /// Özetin sonuna görünür bir "Not" bölümü ekler.
@@ -158,22 +217,9 @@ public extension ProcessingResult {
     /// çünkü hiçbir görünüm onu render etmiyor; bu bölüm gerçek bir bölüm olarak
     /// görünüyor ve `SummaryDocument` sözleşmesini bozmuyor.
     func appendingEngineNote(_ text: String) -> ProcessingResult {
-        let trimmed = summaryMarkdown.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Çok satırlı literal: kaçış dizisi yerine gerçek satırlar, böylece
-        // markdown burada okunduğu gibi çıkıyor.
-        // Yalnizca baslik cevriliyor: govde kullanicinin kendi metni ve
-        // cok satirli bir literali katalog anahtari yapmak okunaksiz olurdu.
-        let heading = "**" + String(localized: "Not") + "**"
-        let note = """
-            \(heading)
-            - \(text)
-            """
-
-        let annotated = trimmed.isEmpty ? note : trimmed + "\n\n" + note
-
-        return ProcessingResult(
+        ProcessingResult(
             rawTranscript: rawTranscript,
-            summaryMarkdown: annotated,
+            summaryMarkdown: SummaryEngineNote.appending(text, to: summaryMarkdown),
             detectedLanguage: detectedLanguage,
             usedMinutes: usedMinutes,
             processingTimeSeconds: processingTimeSeconds,
@@ -219,6 +265,18 @@ public enum AuraError: LocalizedError, Sendable, Equatable {
     /// Sağlayıcının güvenlik sınıflandırıcısı isteği reddetti (HTTP 200 + refusal).
     case cloudRefused(category: String)
     case audioTooLargeForCloud(megabytes: Double, limitMegabytes: Double)
+    /// Sunucu "bulut dakikan bitti" dedi (HTTP 402, PROXY-SOZLESMESI.md §7.1).
+    ///
+    /// `insufficientQuota`dan AYRI: o, cihazdaki bakiyeye bakan yerel kapının
+    /// hatası ve sayı taşıyor. Bu ise sunucunun hükmü — cihazdaki bakiye hâlâ
+    /// dakika gösterirken de gelebilir (başka cihazda harcanmış, senkron
+    /// gecikmiş). Elimizde güvenilir bir sayı olmadığı için sayı da taşımıyor.
+    ///
+    /// Ayrı bir case olmasının asıl nedeni yedeklenebilirlik: genel
+    /// `engineFailure`a düşseydi router kaydı sessizce cihaz içi motorda
+    /// işleyip cihaz içi havuzdan faturalar, kullanıcı bulut dakikasının
+    /// bittiğini hiç öğrenmezdi.
+    case cloudQuotaExhausted
 
     public var errorDescription: String? {
         switch self {
@@ -252,7 +310,11 @@ public enum AuraError: LocalizedError, Sendable, Equatable {
         case let .engineFailure(detail):
             return String(localized: "İşleme hatası: \(detail)")
         case let .cloudCredentialsMissing(provider):
-            return String(localized: "\(provider) erişimi yapılandırılmamış. Ayarlar'dan oturum aç veya offline moda geç.")
+            // Eskiden "Ayarlar'dan oturum aç" diyordu; Ayarlar'da oturum açma
+            // yüzeyi yok ve oturum jetonu akışı iki tarafta da yazılmadı
+            // (PROXY-SOZLESMESI.md §8.1). Kullanıcıyı var olmayan bir düğmeye
+            // göndermektense yapabileceği tek şeyi söylüyoruz.
+            return String(localized: "\(provider) erişimi yapılandırılmamış. Bulut işleme şu an kullanılamıyor; Offline modu kullanabilirsin.")
         case let .cloudAuthenticationFailed(provider):
             return String(localized: "\(provider) kimlik doğrulaması reddetti. Oturumun düşmüş olabilir.")
         case let .cloudRateLimited(provider):
@@ -265,6 +327,11 @@ public enum AuraError: LocalizedError, Sendable, Equatable {
                 format: String(localized: "Kayıt bulut için çok büyük (%.0f MB / %.0f MB sınırı). Offline mod bu kaydı işleyebilir."),
                 megabytes, limit
             )
+        case .cloudQuotaExhausted:
+            // Satın alma ya da "dakika ekle" yönergesi YOK: o akış henüz
+            // bağlı değil (RevenueCat bekliyor) ve olmayan bir çıkışı vaat
+            // etmek, hatanın kendisinden daha kötü.
+            return String(localized: "Bulut dakikan bitti. Offline mod bu kotadan bağımsız çalışır.")
         }
     }
 }

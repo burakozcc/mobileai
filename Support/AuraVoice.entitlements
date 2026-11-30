@@ -4,13 +4,20 @@
 <dict>
     <!--
         Toplantı hatırlatmalarının Odaklanma modunda da görünmesi için gerekli.
-        Bu entitlement Apple'dan ayrıca talep edilir (Developer hesabında
-        "Time Sensitive Notifications" capability'si açılmalı).
 
-        Henüz onay alınmadıysa: bu satırları silin ve NotificationManager
-        içindeki `interruptionLevel = .timeSensitive` satırlarını `.active`
-        yapın — uygulama yine çalışır, bildirim yalnızca Odaklanma modunda
-        bastırılır.
+        Bu yetki için Apple'dan ONAY BEKLENMİYOR (Critical Alerts ile
+        karıştırılmasın; başvuru isteyen odur). Yapılacak tek şey yetkiyi
+        uygulama kimliğinde açmak: Xcode'da Signing & Capabilities >
+        + Capability > "Time Sensitive Notifications". Otomatik imzalamada
+        Xcode bunu profile kendisi işler.
+
+        Yetki profilde yokken bu anahtar burada durursa İMZALAMA başarısız
+        olur. O durumda: bu satırları silin ve NotificationManager içindeki
+        `interruptionLevel = .timeSensitive` satırlarını `.active` yapın —
+        uygulama yine çalışır, bildirim yalnızca Odaklanma modunda bastırılır.
+
+        DOĞRULANMADI: CI `CODE_SIGN_ENTITLEMENTS=""` ile derliyor, yani bu
+        dosya bugüne kadar hiçbir imzalamadan geçmedi.
     -->
     <key>com.apple.developer.usernotifications.time-sensitive</key>
     <true/>

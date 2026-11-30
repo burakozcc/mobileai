@@ -34,6 +34,84 @@ public struct RecordingIntent: Identifiable, Sendable, Equatable {
     }
 }
 
+// MARK: - Mod hazırlığı
+
+/// Mod kartındaki çipin söylediği şey.
+///
+/// Görünümde iki ayrı `Bool`dan türetiliyordu ve bulut tarafı yalnız ağa
+/// bakıyordu: kimlik bilgisi olmayan bir kurulumda kart "Hazır" diyordu.
+/// Tek tip, çipin metnini, rengini ve VoiceOver değerini aynı kaynaktan
+/// besliyor — üçü birbirinden ayrışamıyor.
+public enum ModeReadiness: Sendable, Equatable {
+    /// Cihaz içi model kurulu.
+    case installed
+    case modelMissing
+    /// Bulut erişimi kurulu ve ağ var (ya da henüz bilinmiyor).
+    case ready
+    case noConnection
+    /// Bu kurulumda bulut işleme yapılamıyor: ne proxy oturumu ne anahtar var.
+    case cloudUnavailable
+
+    public var isReady: Bool { self == .installed || self == .ready }
+
+    public var label: String {
+        switch self {
+        case .installed:        return String(localized: "Kurulu")
+        case .modelMissing:     return String(localized: "Model gerekli")
+        case .ready:            return String(localized: "Hazır")
+        case .noConnection:     return String(localized: "Bağlantı yok")
+        case .cloudUnavailable: return String(localized: "Bu sürümde yok")
+        }
+    }
+}
+
+// MARK: - Toplantı bölümü
+
+/// "Yaklaşan Toplantılar" bölümünün göstereceği şey.
+///
+/// Eskiden görünüm tek koşula bakıyordu: takvim YA DA bildirim izni eksikse
+/// yalnız izin kartı. Takvim izni olan ama bildirimi reddetmiş kullanıcının
+/// toplantıları yükleniyor ama hiç çizilmiyordu; karttaki düğme de reddedilmiş
+/// izni yeniden isteyemediği için kullanıcıyı aynı uyarıya geri getiriyordu.
+/// İki izin burada AYRI ele alınıyor.
+public enum MeetingSectionState: Sendable, Equatable {
+
+    /// Bildirim izni toplantı listesini engellemiyor; yalnız hatırlatmayı.
+    public enum Reminders: Sendable, Equatable {
+        /// Bildirim izni var, hatırlatmalar planlanıyor.
+        case scheduled
+        /// İzin henüz sorulmadı; uygulama içinden istenebilir.
+        case canAsk
+        /// Reddedilmiş. iOS reddedilen izni uygulama içinden tekrar
+        /// sordurtmuyor; tek yol sistem Ayarları.
+        case viaSystemSettings
+    }
+
+    /// Takvim okunamıyor. `viaSystemSettings` doğruysa izin reddedilmiş ya da
+    /// kısıtlanmış; düğme sistem Ayarları'nı açmalı.
+    case calendarAccessNeeded(viaSystemSettings: Bool)
+    case meetings(reminders: Reminders)
+
+    public static func resolve(
+        calendar: EKAuthorizationStatus,
+        notifications: UNAuthorizationStatus
+    ) -> MeetingSectionState {
+        // `switch` yerine karşılaştırma: `EKAuthorizationStatus` SDK'dan SDK'ya
+        // yeni durum kazanıyor (iOS 17'de `writeOnly`) ve tanımadığımız her
+        // durumda güvenli taraf "Ayarlar'a gönder".
+        guard calendar == .fullAccess else {
+            return .calendarAccessNeeded(viaSystemSettings: calendar != .notDetermined)
+        }
+        if notifications == .authorized {
+            return .meetings(reminders: .scheduled)
+        }
+        if notifications == .denied {
+            return .meetings(reminders: .viaSystemSettings)
+        }
+        return .meetings(reminders: .canAsk)
+    }
+}
+
 // MARK: - ViewModel
 
 @MainActor
@@ -65,6 +143,11 @@ public final class DashboardViewModel {
     public private(set) var networkReachability: NetworkReachability = .unknown
     public private(set) var isSyncing = false
 
+    /// Bulut işleme bu kurulumda yapılabiliyor mu (proxy oturumu ya da iki
+    /// sağlayıcı anahtarı). Mod kartı, kayıt düğmesi ve kayıt kapısı aynı
+    /// değere bakıyor.
+    public private(set) var isCloudConfigured = false
+
     /// Kayıt ekranını sunmak için `sheet(item:)` ile bağlanır.
     public var recordingIntent: RecordingIntent?
     public var isPaywallPresented = false
@@ -90,7 +173,7 @@ public final class DashboardViewModel {
     public var mode: ProcessingMode = .offlineZeroCloud {
         didSet {
             guard oldValue != mode else { return }
-            UserDefaults.standard.set(mode.rawValue, forKey: Keys.mode)
+            defaults.set(mode.rawValue, forKey: Keys.mode)
             // Widget etkin havuzun bakiyesini gösteriyor; mod değişince
             // yayınlamazsak bir sonraki tazelemeye kadar öteki havuzun
             // sayısında kalırdı.
@@ -161,6 +244,23 @@ public final class DashboardViewModel {
 
     public var nextMeeting: MeetingCandidate? { upcomingMeetings.first }
 
+    /// Mod kartındaki çipin durumu.
+    public func readiness(for mode: ProcessingMode) -> ModeReadiness {
+        switch mode {
+        case .offlineZeroCloud:
+            return isOfflineModelReady ? .installed : .modelMissing
+        case .onlineCloudFast:
+            // Kimlik bilgisi ağdan ÖNCE: erişim hiç yokken "Bağlantı yok"
+            // demek, bağlantı gelince çalışacağı izlenimini verirdi.
+            guard isCloudConfigured else { return .cloudUnavailable }
+            return networkReachability.isDefinitelyOffline ? .noConnection : .ready
+        }
+    }
+
+    public var meetingSectionState: MeetingSectionState {
+        .resolve(calendar: calendarStatus, notifications: notificationStatus)
+    }
+
     // MARK: Bağımlılıklar
 
     @ObservationIgnored private let quotaManager: QuotaManager
@@ -174,6 +274,14 @@ public final class DashboardViewModel {
     @ObservationIgnored private let notificationManager: NotificationManager
     @ObservationIgnored private let repository: any NoteRepository
     @ObservationIgnored private let launchInbox: RecordingLaunchInbox
+    /// Seçili modun saklandığı alan. Enjekte ediliyor çünkü testler
+    /// `UserDefaults.standard`a yazdığında paralel koşan paketler birbirinin
+    /// seçili modunu eziyordu.
+    @ObservationIgnored private let defaults: UserDefaults
+    /// Bulut erişimi kurulu mu. Kapanış olarak tutuluyor: proxy oturumu
+    /// uygulama açıkken gelebilir, bu yüzden değer her tazelemede yeniden
+    /// soruluyor; testler de Keychain'e dokunmadan iki durumu kurabiliyor.
+    @ObservationIgnored private let cloudAvailability: @MainActor () -> Bool
 
     // `deinit` nonisolated olduğu için bu iki alan gözlemleme dışında tutulur;
     // aksi halde makro üreteceği @MainActor getter'a deinit'ten erişilemez.
@@ -191,7 +299,9 @@ public final class DashboardViewModel {
         notificationManager: NotificationManager = .shared,
         repository: any NoteRepository = DatabaseManager.shared,
         launchInbox: RecordingLaunchInbox = .shared,
-        syncService: QuotaSyncService? = nil
+        syncService: QuotaSyncService? = nil,
+        defaults: UserDefaults = .standard,
+        cloudAvailability: @escaping @MainActor () -> Bool = { CloudAvailability.isConfigured() }
     ) {
         self.quotaManager = quotaManager
         self.syncService = syncService
@@ -199,9 +309,19 @@ public final class DashboardViewModel {
         self.notificationManager = notificationManager
         self.repository = repository
         self.launchInbox = launchInbox
+        self.defaults = defaults
+        self.cloudAvailability = cloudAvailability
 
-        if let raw = UserDefaults.standard.string(forKey: Keys.mode),
-           let saved = ProcessingMode(rawValue: raw) {
+        let cloudReady = cloudAvailability()
+        self.isCloudConfigured = cloudReady
+
+        // Kayıtlı mod bulut ama bulut bu kurulumda yoksa geri YÜKLENMİYOR:
+        // uygulama, seçilemeyen bir modda açılıp kullanıcıyı çalışmayan bir
+        // kayıt düğmesiyle karşılardı. Saklanan değere dokunulmuyor — erişim
+        // geldiğinde kullanıcının seçimi kendiliğinden geri dönüyor.
+        if let raw = defaults.string(forKey: Keys.mode),
+           let saved = ProcessingMode(rawValue: raw),
+           saved != .onlineCloudFast || cloudReady {
             self.mode = saved
         }
         // Plan dakikası artık QuotaManager'ın kendi deposunda; UserDefaults'ta
@@ -254,6 +374,7 @@ public final class DashboardViewModel {
         reloadQuota()
         syncQuota()
         isOfflineModelReady = OfflineModelManager.isOfflineReady()
+        isCloudConfigured = cloudAvailability()
 
         // Widget kotayı kendi hesaplamıyor; buradan besleniyor.
         // `isOfflineModelReady` üç satır önce okundu; varsayılan argüman aynı
@@ -277,7 +398,11 @@ public final class DashboardViewModel {
             )
             scheduledReminderCount = await notificationManager.pendingMeetingReminderCount()
         } else if calendarStatus == .fullAccess {
+            // Bildirim izni yokken de toplantılar LİSTELENİYOR; eksik olan
+            // yalnız hatırlatma. Sayaç sıfırlanmazsa izin geri alındıktan
+            // sonra başlıkta eski "N hatırlatma" kalırdı.
             upcomingMeetings = await calendarService.upcomingMeetings()
+            scheduledReminderCount = 0
         } else {
             upcomingMeetings = []
             scheduledReminderCount = 0
@@ -295,7 +420,15 @@ public final class DashboardViewModel {
     /// Kayıt zaten açıksa dokunmuyoruz — kullanıcının süren kaydını başka bir
     /// niyetle kesmek, kaybedilen ses demek olurdu.
     public func consumeLaunchRequest(now: Date = Date()) {
-        guard recordingIntent == nil else { return }
+        guard recordingIntent == nil else {
+            // İstek kutuda BIRAKILMIYOR. Bırakılsaydı tazelik penceresi
+            // (5 dk) içinde biten kaydın ardından gelen ilk tazeleme onu
+            // tüketir, kullanıcının o an istemediği yeni bir kayıt ekranı
+            // açardı. Kayıt sürerken gelen "kaydı başlat" zaten karşılanmış
+            // sayılır.
+            launchInbox.clear()
+            return
+        }
         guard let request = launchInbox.take(now: now) else { return }
 
         // AÇIKÇA istenen mod karşılanamıyorsa kayıt BAŞLAMIYOR.
@@ -321,17 +454,27 @@ public final class DashboardViewModel {
 
     /// Onboarding / boş durum kartından çağrılır: bildirim + takvim izni ister,
     /// ardından ilk senkronizasyonu yapar.
+    ///
+    /// Takvim ÖNCE soruluyor ve bildirim reddi onu rehin almıyor. Eski sıra
+    /// (önce bildirim, reddedilirse dön) bildirimi bir kez reddeden kullanıcının
+    /// takvim iznini hiç isteyememesine yol açıyordu: toplantı listesi, yalnız
+    /// hatırlatma için gereken bir izne bağlanmıştı.
     public func enableMeetingTriggers() async {
-        let notificationsGranted = await notificationManager.requestAuthorization()
+        if calendarStatus == .notDetermined {
+            _ = await calendarService.requestAccess()
+        }
+        calendarStatus = calendarService.authorizationStatus
+
+        // Reddedilmiş bildirim izni yeniden sorulamaz; sormayı denemek
+        // sistemin sessizce "hayır" dönmesinden başka bir şey üretmiyor. O
+        // durumda görünüm kullanıcıyı sistem Ayarları'na gönderiyor.
         notificationStatus = await notificationManager.authorizationStatus()
-        guard notificationsGranted else {
-            errorMessage = AuraError.notificationPermissionDenied.errorDescription
-            return
+        if notificationStatus != .authorized, notificationStatus != .denied {
+            _ = await notificationManager.requestAuthorization()
+            notificationStatus = await notificationManager.authorizationStatus()
         }
 
-        let calendarGranted = await calendarService.requestAccess()
-        calendarStatus = calendarService.authorizationStatus
-        guard calendarGranted else {
+        guard calendarStatus == .fullAccess else {
             errorMessage = AuraError.calendarPermissionDenied.errorDescription
             return
         }
@@ -351,7 +494,23 @@ public final class DashboardViewModel {
                 return
             }
         }
+        if newMode == .onlineCloudFast {
+            isCloudConfigured = cloudAvailability()
+            guard isCloudConfigured else {
+                // Seçilebilseydi halka bulut dakikasını gösterir, kayıt düğmesi
+                // de hiçbir zaman işlenemeyecek bir kaydı başlatırdı.
+                errorMessage = Self.cloudUnavailableMessage
+                return
+            }
+        }
         mode = newMode
+    }
+
+    /// Bulut işleme yokken gösterilen tek cümle. Var olmayan bir "oturum aç"
+    /// ya da "anahtar gir" yüzeyine işaret ETMİYOR; kullanıcının bugün
+    /// yapabileceği tek şeyi söylüyor.
+    static var cloudUnavailableMessage: String {
+        String(localized: "Bulut işleme bu sürümde etkin değil. Kayıtlarını cihaz içi modda işleyebilirsin.")
     }
 
     /// Paywall'ı açar ve hangi havuzu anlatacağını söyler.
@@ -402,7 +561,25 @@ public final class DashboardViewModel {
     /// Hazırlık kaydın SONUNDA değil başında denetleniyor: eskiden kullanıcı
     /// 40 dakikalık toplantıyı sonuna kadar kaydedip "Durdur"a bastıktan sonra
     /// `offlineModelMissing` alıyordu ve o fazdan tekrar deneme yolu yoktu.
+    ///
+    /// "Süren kayıt var mı" da burada. Bu denetim yalnız kutudan gelen istekte
+    /// yapılıyordu ve bildirimdeki "Kaydı Başlat" eylemi süren kaydın niyetini
+    /// değiştirebiliyordu. `sheet(item:)` kimliği değişen öğede mevcut kayıt
+    /// ekranını kapatıp yenisini açar; not yalnızca durdurulurken yazıldığı
+    /// için o kayıt nota dönüşmeden kayboluyordu.
     private func canStartRecording(in requestedMode: ProcessingMode) -> Bool {
+
+        guard recordingIntent == nil else { return false }
+
+        // Bulut erişimi kotadan ÖNCE: erişim yokken paywall açmak, hiç
+        // kullanılamayacak bulut dakikasını satmaya çalışmak olurdu.
+        if requestedMode == .onlineCloudFast {
+            isCloudConfigured = cloudAvailability()
+            guard isCloudConfigured else {
+                errorMessage = Self.cloudUnavailableMessage
+                return false
+            }
+        }
 
         // Kapı, kullanıcının SEÇTİĞİ modun havuzuna bakıyor. Etkin havuza
         // bakmak yanlış olurdu: kayıt başka bir modla da başlatılabiliyor
@@ -547,18 +724,37 @@ public final class DashboardViewModel {
     private func handle(_ event: AuraNotificationEvent) {
         switch event.kind {
         case .startRecording:
-            // Bildirimden gelen "Kaydı Başlat" da aynı kapıdan geçiyor:
-            // toplantı hatırlatması model eksikken kaydı başlatmamalı.
-            guard canStartRecording(in: mode) else { return }
-            recordingIntent = RecordingIntent(
-                mode: mode,
+            startRecordingFromNotification(
                 template: event.suggestedTemplate,
                 source: event.source,
-                contextTitle: event.title
+                title: event.title
             )
         case .open, .snoozed, .dismissed:
             Task { await self.refresh() }
         }
+    }
+
+    /// Bildirimdeki "Kaydı Başlat" eylemi.
+    ///
+    /// Öteki tetikleyicilerle aynı kapıdan geçiyor: toplantı hatırlatması
+    /// model eksikken kaydı başlatmamalı, süren bir kaydın üzerine de
+    /// yazmamalı. İkincisi eksikti — art arda iki toplantıda ikinci
+    /// hatırlatmanın eylemine basmak süren kaydı nota dönüşmeden kapatıyordu.
+    ///
+    /// Olaydan ayrı bir metot, çünkü akış `NotificationManager.shared`e bağlı
+    /// ve bu yolun kapıdan geçtiğini sınamanın başka yolu yok.
+    func startRecordingFromNotification(
+        template: SummaryTemplate,
+        source: RecordingTriggerSource,
+        title: String?
+    ) {
+        guard canStartRecording(in: mode) else { return }
+        recordingIntent = RecordingIntent(
+            mode: mode,
+            template: template,
+            source: source,
+            contextTitle: title
+        )
     }
 
     private func observeCallStates() {

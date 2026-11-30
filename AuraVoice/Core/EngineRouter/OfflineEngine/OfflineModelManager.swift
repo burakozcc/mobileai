@@ -9,6 +9,8 @@
 //  kayıttaki yoldan yükler. Paket kendi klasör şemasını değiştirse bile
 //  uygulama bozulmaz.
 //
+//  Kayıttaki yol `modelsDirectory`'ye GÖRELİ tutulur (bkz. `Installation`).
+//
 
 import Foundation
 // Bkz. WhisperKitEngine.swift — paket Sendable benimsemedi.
@@ -86,12 +88,32 @@ public actor OfflineModelManager {
 
     public struct Installation: Codable, Sendable, Identifiable, Hashable {
         public let variant: String
+        /// Model klasörü, `modelsDirectory`'ye GÖRELİ.
+        ///
+        /// Eskiden `WhisperKit.download`'un döndürdüğü MUTLAK yoldu
+        /// (…/Containers/Data/Application/<UUID>/Library/…). iOS o UUID'li
+        /// kapsayıcı yolunu uygulama güncellemesinde ya da yedekten dönüşte
+        /// değiştirebiliyor; değiştiği gün kayıt var olmayan bir klasörü
+        /// gösteriyor, bütün modeller "kurulu değil" oluyor ve kullanıcı
+        /// diskte duran 627 MB'ı yeniden indirmeye zorlanıyordu — çevrimdışıysa
+        /// cihaz içi mod hiç açılmıyordu. Ses dosyalarında aynı sebeple
+        /// yalnızca dosya adı saklanıyor.
+        ///
+        /// Alanın adı değişmedi ki eski kayıtlar çözülebilsin; içindeki eski
+        /// mutlak yollar okunurken göreliye çevriliyor (`relativeFolderPath`).
         public let folderPath: String
         public let installedAt: Date
         public let sizeBytes: Int64
 
         public var id: String { variant }
-        public var folderURL: URL { URL(fileURLWithPath: folderPath) }
+
+        /// Varsayılan model dizinine göre klasörün bugünkü yeri.
+        public var folderURL: URL { resolvedFolderURL(in: OfflineModelManager.modelsDirectory) }
+
+        /// Verilen model dizinine göre klasörün bugünkü yeri.
+        public func resolvedFolderURL(in directory: URL) -> URL {
+            OfflineModelManager.resolveFolder(folderPath, in: directory)
+        }
     }
 
     public enum DownloadState: Sendable, Equatable {
@@ -127,21 +149,75 @@ public actor OfflineModelManager {
         }
     }
 
-    private nonisolated static var registryURL: URL {
-        modelsDirectory.appendingPathComponent("installed_models.json")
+    /// Kurulum sicilinin model dizinindeki dosya adı.
+    static let registryFileName = "installed_models.json"
+
+    // MARK: - Göreli yol
+
+    /// Sicile yazılacak yolu `directory`'ye göreli hâle getirir.
+    ///
+    /// Üç durum var:
+    /// 1. Yol zaten göreli → aynen döner.
+    /// 2. Mutlak ve `directory`'nin altında → önek atılır.
+    /// 3. Mutlak ama BAŞKA bir kökün altında (eski kapsayıcıdan kalan kayıt,
+    ///    ya da `/private/var` ↔ `/var` farkı) → model dizininin adından
+    ///    ("Models") sonraki kuyruk alınır. SONDAKİ eşleşme aranıyor: yolun
+    ///    başlarında tesadüfen aynı adı taşıyan bir klasör olabilir, bizimki
+    ///    ise her zaman en içteki. Hugging Face'in kendi `models` klasörü
+    ///    küçük harfli olduğu için karışmıyor.
+    ///
+    /// Hiçbiri tutmazsa yol olduğu gibi kalır; `resolveFolder` mutlak yolu
+    /// mutlak olarak çözer ve klasör yoksa kayıt zaten kurulu sayılmaz.
+    nonisolated static func relativeFolderPath(_ path: String, in directory: URL) -> String {
+        guard path.hasPrefix("/") else { return path }
+
+        let base = directory.path.hasSuffix("/") ? directory.path : directory.path + "/"
+        if path.hasPrefix(base) {
+            return String(path.dropFirst(base.count))
+        }
+
+        let marker = "/" + directory.lastPathComponent + "/"
+        if let range = path.range(of: marker, options: .backwards) {
+            return String(path[range.upperBound...])
+        }
+        return path
+    }
+
+    /// Sicildeki yolu bugünkü model dizinine göre gerçek klasöre çevirir.
+    nonisolated static func resolveFolder(_ storedPath: String, in directory: URL) -> URL {
+        if storedPath.hasPrefix("/") {
+            return URL(fileURLWithPath: storedPath, isDirectory: true)
+        }
+        return directory.appendingPathComponent(storedPath, isDirectory: true)
     }
 
     // MARK: - Sorgu (senkron, aktör dışından okunabilir)
 
     public nonisolated static func installations(in directory: URL = modelsDirectory) -> [Installation] {
-        let url = directory.appendingPathComponent("installed_models.json")
+        let url = directory.appendingPathComponent(registryFileName)
         guard let data = try? Data(contentsOf: url) else { return [] }
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         let records = (try? decoder.decode([Installation].self, from: data)) ?? []
-        // Kayıt var ama klasör silinmişse (kullanıcı depolamayı temizledi)
-        // kurulu saymayız.
-        return records.filter { FileManager.default.fileExists(atPath: $0.folderPath) }
+
+        return records
+            // Eski mutlak kayıtlar burada göreliye çevriliyor; dosyaya ilk
+            // sonraki yazmada (kurulum/silme) kalıcılaşıyor. Okuma sırasında
+            // yazmıyoruz: bu fonksiyon senkron ve her ekran tazelemesinde
+            // çağrılıyor.
+            .map { record in
+                Installation(
+                    variant: record.variant,
+                    folderPath: relativeFolderPath(record.folderPath, in: directory),
+                    installedAt: record.installedAt,
+                    sizeBytes: record.sizeBytes
+                )
+            }
+            // Kayıt var ama klasör silinmişse (kullanıcı depolamayı temizledi)
+            // kurulu saymayız.
+            .filter { record in
+                FileManager.default.fileExists(atPath: record.resolvedFolderURL(in: directory).path)
+            }
     }
 
     public nonisolated static func isDownloaded(
@@ -155,7 +231,8 @@ public actor OfflineModelManager {
         variant: WhisperKitEngine.Variant,
         in directory: URL = modelsDirectory
     ) -> URL? {
-        installations(in: directory).first { $0.variant == variant.rawValue }?.folderURL
+        let record = installations(in: directory).first { $0.variant == variant.rawValue }
+        return record?.resolvedFolderURL(in: directory)
     }
 
     /// Offline mod için gereken her şey hazır mı? (ASR modeli; özetleyici
@@ -222,7 +299,7 @@ public actor OfflineModelManager {
 
         let record = Installation(
             variant: variant.rawValue,
-            folderPath: folderURL.path,
+            folderPath: Self.relativeFolderPath(folderURL.path, in: directory),
             installedAt: Date(),
             sizeBytes: Self.directorySize(at: folderURL)
         )
@@ -281,27 +358,48 @@ public actor OfflineModelManager {
     /// toplamda görünmüyordu bile. Kullanıcı 300 MB'ın nereye gittiğini
     /// göremiyordu. Artık ağaç geziliyor.
     public func diskUsageBytes() -> Int64 {
-        Self.directorySize(at: Self.speechRepositoryRoot())
+        Self.speechDiskUsageBytes()
+    }
+
+    /// `diskUsageBytes`'ın dizin verilebilen hâli (testler geçici kökle çağırıyor).
+    ///
+    /// GİZLİ DOSYALAR DAHİL. Yarım indirmeler `<kök>/.cache/huggingface/…`
+    /// altında duruyor (bkz. `speechArtifacts`) ve `.cache` nokta ile
+    /// başlıyor: gizli dosyaları atlayan bir gezinti, bu fonksiyonun var olma
+    /// sebebi olan baytları tam da görmüyordu.
+    nonisolated static func speechDiskUsageBytes(in directory: URL = modelsDirectory) -> Int64 {
+        directorySize(at: speechRepositoryRoot(in: directory), includingHidden: true)
     }
 
     // MARK: - Yardımcılar
 
     private func persist(_ records: [Installation]) throws {
-        let directory = Self.modelsDirectory
+        try Self.writeRegistry(records, in: Self.modelsDirectory)
+    }
+
+    /// Sicili verilen model dizinine yazar.
+    nonisolated static func writeRegistry(_ records: [Installation], in directory: URL) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = .prettyPrinted
         let data = try encoder.encode(records)
-        try data.write(to: Self.registryURL, options: .atomic)
+        try data.write(to: directory.appendingPathComponent(registryFileName), options: .atomic)
     }
 
-    nonisolated static func directorySize(at url: URL) -> Int64 {
+    /// Dizinin altındaki dosyaların toplam boyutu.
+    ///
+    /// - Parameter includingHidden: Varsayılan `false`, çünkü çağıranların
+    ///   çoğu "kurulu ağırlık ne kadar" diye soruyor: ayrıştırma modelinin
+    ///   20 MB eşiği `.cache` altındaki yarım dosyalarla aşılmamalı. Yarım
+    ///   indirmeleri de görmek isteyen (`speechDiskUsageBytes`) `true` geçer.
+    nonisolated static func directorySize(at url: URL, includingHidden: Bool = false) -> Int64 {
+        let options: FileManager.DirectoryEnumerationOptions = includingHidden ? [] : [.skipsHiddenFiles]
         guard let enumerator = FileManager.default.enumerator(
             at: url,
             includingPropertiesForKeys: [.fileSizeKey],
-            options: [.skipsHiddenFiles]
+            options: options
         ) else { return 0 }
 
         var total: Int64 = 0

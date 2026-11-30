@@ -295,5 +295,46 @@ struct SharedContractValueTests {
         // tazeleyene kadar bilinen tek gerçek o.
         #expect(decoded.offlineRemainingMinutes == 12)
         #expect(decoded.onlineRemainingMinutes == 12)
+        // Yenileme tarihi eski biçimde yok: bilinmiyor, "vadesi geldi" değil.
+        #expect(decoded.nextRenewalAt == nil)
+        #expect(!decoded.isRenewalDue(at: Date(timeIntervalSince1970: 9_999_999_999)))
+    }
+
+    @Test("Dönem sınırı geçince anlık görüntü bayat sayılıyor")
+    func renewalDueAfterBoundary() {
+        // Widget kotası biten kullanıcıya, dönem yenilendikten sonra da
+        // uygulama açılana kadar "kota bitti" diyordu.
+        let renewal = Date(timeIntervalSince1970: 1_800_000_000)
+        let snapshot = SharedQuotaSnapshot(
+            lane: .online,
+            offlineRemainingMinutes: 0,
+            offlinePlanMinutes: 20,
+            onlineRemainingMinutes: 0,
+            onlinePlanMinutes: 10,
+            nextRenewalAt: renewal
+        )
+
+        #expect(!snapshot.isRenewalDue(at: renewal.addingTimeInterval(-1)))
+        #expect(snapshot.isRenewalDue(at: renewal))
+        #expect(snapshot.isRenewalDue(at: renewal.addingTimeInterval(86_400)))
+    }
+
+    @Test("Yenileme tarihi gidiş-dönüşte korunuyor")
+    func renewalDateRoundTrips() throws {
+        let original = SharedQuotaSnapshot(
+            lane: .offline,
+            offlineRemainingMinutes: 5,
+            offlinePlanMinutes: 20,
+            onlineRemainingMinutes: 1,
+            onlinePlanMinutes: 10,
+            updatedAt: Date(timeIntervalSince1970: 1_790_000_000),
+            nextRenewalAt: Date(timeIntervalSince1970: 1_800_000_000)
+        )
+        let decoded = try JSONDecoder().decode(
+            SharedQuotaSnapshot.self,
+            from: JSONEncoder().encode(original)
+        )
+        #expect(decoded == original)
+        #expect(decoded.nextRenewalAt == Date(timeIntervalSince1970: 1_800_000_000))
     }
 }

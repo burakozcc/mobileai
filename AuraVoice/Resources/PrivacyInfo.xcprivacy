@@ -3,13 +3,31 @@
 <plist version="1.0">
 <dict>
     <!--
-        AuraVoice gizlilik manifestosu.
+        AuraVoice gizlilik manifestosu (ana uygulama).
 
-        Offline (Zero-Cloud) modda HICBIR VERI cihazdan cikmaz: transkripsiyon,
-        ozetleme ve konusmaci ayristirma tamamen cihazda calisir.
+        Bu dosya KODUN GONDEREBILDIGI veriyi beyan eder, bugun acik olan
+        rotayi degil. Bulut yollarinin hepsi `AuraCloudProxyBaseURL`
+        tanimlanana kadar kapali; ama beyan o gune birakilsaydi adres
+        girildigi an manifest yalan soylemeye baslardi ve bunu derleyici de
+        CI da yakalamazdi.
 
-        Online modda yalnizca ses kaydi, kullanicinin acikca sectigi islemeyi
-        yapmak uzere saglayiciya gonderilir. Reklam veya izleme amaci yoktur.
+        Offline (Zero-Cloud) modda SES ve METIN cihazdan cikmaz:
+        transkripsiyon, ozetleme ve konusmaci ayristirma tamamen cihazda
+        calisir. "Hicbir veri cikmaz" DEMIYORUZ, cunku proxy rotasinda
+        `QuotaSyncService` cihaz ici havuzun kullanim suresini de (saniye
+        sayaci) cihaz kimligiyle birlikte sunucuya bildiriyor. Icerik
+        gitmiyor, olcum gidiyor.
+
+        Online modda ses kaydi desifre icin, desifre metni de ozetleme icin
+        saglayiciya gider. Reklam veya izleme amaci yoktur.
+
+        NEDEN Linked = true: proxy rotasinda her istek kullanicinin oturum
+        jetonunu tasiyor (Authorization: Bearer), yani sunucu veriyi hesaba
+        baglayabiliyor. "Baglanmiyor" demek sunucunun ne yaptigina dair
+        veremeyecegimiz bir soz olurdu; kapali tarafa dusuyoruz.
+
+        App Store Connect'teki gizlilik etiketi bu listeyle AYNI olmali;
+        README'deki tablo ikisinin ortak kaynagi.
     -->
 
     <key>NSPrivacyTracking</key>
@@ -21,11 +39,61 @@
     <key>NSPrivacyCollectedDataTypes</key>
     <array>
         <dict>
-            <!-- Yalnizca Online modda; Offline modda toplanmaz. -->
+            <!-- Ses kaydi. Yalnizca Online modda (desifre icin). -->
             <key>NSPrivacyCollectedDataType</key>
             <string>NSPrivacyCollectedDataTypeAudioData</string>
             <key>NSPrivacyCollectedDataTypeLinked</key>
+            <true/>
+            <key>NSPrivacyCollectedDataTypeTracking</key>
             <false/>
+            <key>NSPrivacyCollectedDataTypePurposes</key>
+            <array>
+                <string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+            </array>
+        </dict>
+        <dict>
+            <!--
+                Desifre METNI. Yalnizca Online modda: ozetleme istegi sesi
+                degil metni tasiyor (`CloudLLMClient`). Ses beyani bunu
+                kapsamiyor; metin ayri bir veri turu.
+            -->
+            <key>NSPrivacyCollectedDataType</key>
+            <string>NSPrivacyCollectedDataTypeOtherUserContent</string>
+            <key>NSPrivacyCollectedDataTypeLinked</key>
+            <true/>
+            <key>NSPrivacyCollectedDataTypeTracking</key>
+            <false/>
+            <key>NSPrivacyCollectedDataTypePurposes</key>
+            <array>
+                <string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+            </array>
+        </dict>
+        <dict>
+            <!--
+                Cihaz kimligi (identifierForVendor). Kota senkronu her
+                istekte `deviceId` gonderiyor; iki modda da.
+            -->
+            <key>NSPrivacyCollectedDataType</key>
+            <string>NSPrivacyCollectedDataTypeDeviceID</string>
+            <key>NSPrivacyCollectedDataTypeLinked</key>
+            <true/>
+            <key>NSPrivacyCollectedDataTypeTracking</key>
+            <false/>
+            <key>NSPrivacyCollectedDataTypePurposes</key>
+            <array>
+                <string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+            </array>
+        </dict>
+        <dict>
+            <!--
+                Kullanim suresi: havuz basina harcanan toplam saniye (kota
+                senkronu). Icerik degil olcum; yine de cihazdan cikiyor ve
+                kimlige bagli, bu yuzden beyan ediliyor.
+            -->
+            <key>NSPrivacyCollectedDataType</key>
+            <string>NSPrivacyCollectedDataTypeOtherUsageData</string>
+            <key>NSPrivacyCollectedDataTypeLinked</key>
+            <true/>
             <key>NSPrivacyCollectedDataTypeTracking</key>
             <false/>
             <key>NSPrivacyCollectedDataTypePurposes</key>
@@ -39,15 +107,44 @@
     <array>
         <dict>
             <!--
-                Kullanici tercihleri (secili mod, ayristirma acik/kapali,
-                onboarding tamamlandi) UserDefaults'ta tutuluyor.
-                CA92.1 = yalnizca uygulamanin kendi verisine erisim.
+                UserDefaults iki ayri gerekceyle kullaniliyor ve biri otekini
+                kapsamiyor:
+
+                CA92.1 = uygulamanin KENDI alani. Secili mod, ayristirma
+                acik/kapali, onboarding tamamlandi (`UserDefaults.standard`).
+
+                1C8F.1 = App Group alani. Kota anlik goruntusu, widget'tan
+                gelen kayit istegi ve etkin kayit dosyasinin adi
+                `UserDefaults(suiteName: "group.com.auravoice.shared")`
+                uzerinden widget uzantisiyla paylasiliyor
+                (`SharedLaunchContract.swift`). Eksik kalirsa yuklemede
+                ITMS-91053 uretir.
             -->
             <key>NSPrivacyAccessedAPIType</key>
             <string>NSPrivacyAccessedAPICategoryUserDefaults</string>
             <key>NSPrivacyAccessedAPITypeReasons</key>
             <array>
                 <string>CA92.1</string>
+                <string>1C8F.1</string>
+            </array>
+        </dict>
+        <dict>
+            <!--
+                Dosya zaman damgasi / ust verisi. Yalnizca uygulamanin KENDI
+                kapsayicisindaki kayit dosyalari icin: yetim ses temizligi
+                degisiklik tarihine (`contentModificationDateKey`), yarim
+                kalan kaydin nota cevrilmesi olusturma tarihine
+                (`creationDateKey`) bakiyor; baslik onarimi dosya boyutunu
+                `attributesOfItem` ile okuyor.
+                C617.1 = uygulama kapsayicisindaki dosyalarin ust verisi.
+                Kapsayici DISINDAKI bir dosyaya bakilmaya baslanirsa bu
+                gerekce yetmez.
+            -->
+            <key>NSPrivacyAccessedAPIType</key>
+            <string>NSPrivacyAccessedAPICategoryFileTimestamp</string>
+            <key>NSPrivacyAccessedAPITypeReasons</key>
+            <array>
+                <string>C617.1</string>
             </array>
         </dict>
     </array>

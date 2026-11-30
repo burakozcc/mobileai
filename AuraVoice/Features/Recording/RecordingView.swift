@@ -10,8 +10,14 @@
 //  seviyesini gösteriyor ve soldan sağa akıyor; dekoratif zarfı uygulamak
 //  veriyi çarpıtırdı, o yüzden yalnızca renk ve ölçü mockup'a uyarlandı.
 //
+//  Akışın kendisi (durdur → notu yaz → işle → kapat/tekrar dene/sil)
+//  `RecordingSessionModel`de. Bu görünüm yalnızca çiziyor ve kayıt servisini
+//  modele bağlıyor: akış görünümün içindeyken tek satırı sınanmıyordu ve
+//  yeniden giriş yarışı tam oradan çıkmıştı.
+//
 
 import SwiftUI
+import UIKit
 import AVFoundation
 
 /// Kayıt ekranının sonucu: not + zaman damgalı transkript parçaları.
@@ -27,9 +33,9 @@ public struct RecordingOutcome: Sendable {
 
 /// İşleme ilerlemesini taşıyan küçük gözlemlenebilir kutu.
 ///
-/// Motor ilerlemeyi `@Sendable` bir kapanıştan bildiriyor. `RecordingView` bir
-/// struct ve `onFinish` kapanışı Sendable değil, dolayısıyla `self` o kapanışa
-/// sokulamıyor. Bu sınıf sadece o sınırı geçmek için var.
+/// Motor ilerlemeyi `@Sendable` bir kapanıştan bildiriyor. Ana aktöre bağlı
+/// oturum modeli o kapanışa sokulamıyor. Bu sınıf sadece o sınırı geçmek için
+/// var.
 @MainActor
 @Observable
 public final class ProcessingProgressModel {
@@ -57,8 +63,6 @@ public struct RecordingView: View {
     // MARK: Girdi
 
     private let intent: RecordingIntent
-    private let onFinish: (RecordingOutcome?) -> Void
-    private let repository: any NoteRepository
 
     public init(
         intent: RecordingIntent,
@@ -66,42 +70,31 @@ public struct RecordingView: View {
         onFinish: @escaping (RecordingOutcome?) -> Void
     ) {
         self.intent = intent
-        self.repository = repository
-        self.onFinish = onFinish
         _template = State(initialValue: intent.template)
+        // Model `@State` içinde: SwiftUI struct'ı her geçersizleştirmede
+        // yeniden kuruyor ama durum ilk örnekte kalıyor. Modelin kurucusu
+        // bilerek ucuz (işleme motoru ilk işlemede kuruluyor).
+        _session = State(initialValue: RecordingSessionModel(
+            intent: intent,
+            repository: repository,
+            onFinish: onFinish
+        ))
     }
 
     // MARK: Durum
 
-    private enum Phase: Equatable {
-        case preparing
-        case recording
-        case paused
-        case processing
-        case failed(String)
-    }
-
     @StateObject private var recorder = AudioRecorderService()
-    @State private var phase: Phase = .preparing
+    @State private var session: RecordingSessionModel
     @State private var template: SummaryTemplate
     @State private var allowanceSeconds: Double = 0
     @State private var showCancelConfirm = false
-    /// Motor çalışmadan önce yazılan not. Hata durumunda tekrar denemek için
-    /// elde tutuluyor.
-    @State private var pendingNote: NoteSummary?
-    @State private var progressModel = ProcessingProgressModel()
-    @State private var processingTask: Task<Void, Never>?
     @State private var isBreathing = false
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    // `let` olsaydı SwiftUI her geçersizleştirmede struct'ı yeniden kurup yeni
-    // bir ProcessingRouter — dolayısıyla yeni bir WhisperKitEngine aktörü —
-    // üretirdi. Dalga formu `currentDuration`'ı saniyede onlarca kez
-    // tetiklediği için bu, kayıt boyunca sürekli yeni Core ML yükleme demekti.
-    @State private var router = ProcessingRouter()
-
+    private var phase: RecordingPhase { session.phase }
     private var accent: Color { AuraTheme.accent(for: intent.mode) }
     private var isLive: Bool { phase == .recording }
 
@@ -133,12 +126,15 @@ public struct RecordingView: View {
                 // devre dışıydı ve sheet de kapatılamıyordu — kullanıcının tek
                 // seçeneği uygulamayı öldürmekti, ki kaydı kaybettiren tam
                 // olarak o hareketti.
-                if case .failed(let message) = phase {
-                    failurePanel(message)
-                } else {
+                switch phase {
+                case .couldNotStart(let failure):
+                    startFailurePanel(failure)
+                case .processingFailed(let message):
+                    processingFailurePanel(message)
+                default:
                     // Şerit yalnızca canlı kayıtta anlamlı: işleme fazında
                     // kaplamanın altında asılı kalıyordu.
-                    if recorder.resumeDidFail, recorder.isRecording { interruptionBanner }
+                    if recorder.resumeDidFail, recorder.isRecording { stallBanner }
                     templateSelector
                     controls
                 }
@@ -156,27 +152,39 @@ public struct RecordingView: View {
             await beginRecording()
             if !reduceMotion { isBreathing = true }
         }
-        // Sistem kaynaklı duraklama (gelen arama, Siri) ekrana yansımalı.
-        // Eskiden `RecordingView` `recorder.isPaused`'ı hiç gözlemiyordu ve
-        // motor duraklamışken ekran "Kaydediliyor" yazmaya devam ediyordu.
+        // Sistem kaynaklı duraklama (gelen arama, Siri, kulaklık çıkarma,
+        // dolu disk) ekrana yansımalı. Eskiden `RecordingView`
+        // `recorder.isPaused`'ı hiç gözlemiyordu ve motor duraklamışken ekran
+        // "Kaydediliyor" yazmaya devam ediyordu.
         .onChange(of: recorder.isPaused) { _, paused in
             // Durdurma da `isPaused = false` yayınlıyor; onu "devam etti"
             // sanmak, kayıt biterken ekranı kısa süre "KAYDEDİLİYOR"a
             // çeviriyordu.
             guard recorder.isRecording else { return }
-            if paused, phase == .recording { phase = .paused }
-            if !paused, phase == .paused { phase = .recording }
+            session.syncPaused(paused)
         }
         .onChange(of: recorder.resumeDidFail) { _, failed in
             // Kesinti bitti ama motor geri gelemedi: kayıt fiilen durdu.
-            if failed, phase == .recording { phase = .paused }
+            if failed { session.syncPaused(true) }
         }
         .onChange(of: recorder.currentDuration) { _, duration in
             // Kota bittiği anda kaydı otomatik kapat — kullanıcı ödemediği
-            // dakikayı kaydetmiş olmasın.
+            // dakikayı kaydetmiş olmasın. Durdurmanın kendisi de
+            // `currentDuration` yayınlıyor ve bu gözlemciyi bir kez daha
+            // tetikliyor; ikinci çağrıyı modelin eşzamanlı faz kapısı eliyor.
             if allowanceSeconds > 0, duration >= allowanceSeconds, phase == .recording {
-                Task { await stopAndProcess() }
+                stopAndProcess()
             }
+        }
+        .onChange(of: phase) { _, newPhase in
+            // Onay penceresi açıkken kota otomatik durdurması gelirse pencere
+            // artık var olmayan bir kaydı soruyor: "Dakikan düşülmez" sözü,
+            // işleme başladıktan sonra tutulamayabilir. Kayıt bitince pencere
+            // kapanıyor; silme yine de modelde süren işlemeyi iptal ediyor.
+            if !newPhase.isCapturing { showCancelConfirm = false }
+        }
+        .onChange(of: session.isClosed) { _, closed in
+            if closed { dismiss() }
         }
         .confirmationDialog(
             "Kayıt silinsin mi?",
@@ -185,8 +193,9 @@ public struct RecordingView: View {
         ) {
             Button("Kaydı sil ve çık", role: .destructive) {
                 recorder.cancelRecording()
-                // İşleme başlamışsa not zaten yazıldı; onu da temizle.
-                Task { await discardFailedNote() }
+                // İşleme başlamışsa not zaten yazıldı; model onu da, süren
+                // işlemeyi de temizliyor.
+                session.discardAndClose()
             }
             Button("Kayda devam et", role: .cancel) {}
         } message: {
@@ -215,13 +224,7 @@ public struct RecordingView: View {
     private var header: some View {
         HStack {
             Button {
-                if recorder.currentDuration > 1 {
-                    showCancelConfirm = true
-                } else {
-                    recorder.cancelRecording()
-                    onFinish(nil)
-                    dismiss()
-                }
+                closeTapped()
             } label: {
                 Image(systemName: "chevron.down")
                     .font(.system(size: 15, weight: .semibold))
@@ -270,7 +273,7 @@ public struct RecordingView: View {
                     .lineLimit(1)
             }
 
-            if allowanceSeconds > 0 {
+            if allowanceSeconds > 0, phase.isCapturing {
                 Text("\(AuraFormat.clock(remainingAllowance)) kota kaldı")
                     .font(AuraFont.bodySmall)
                     .foregroundStyle(isAllowanceCritical ? AuraTheme.warning : AuraTheme.onSurfaceVariant)
@@ -280,13 +283,14 @@ public struct RecordingView: View {
 
     private var statusText: String {
         switch phase {
-        case .preparing:     return String(localized: "Hazırlanıyor")
-        case .recording:     return String(localized: "Kaydediliyor")
-        case .paused:        return String(localized: "Duraklatıldı")
-        case .processing:    return String(localized: "İşleniyor")
+        case .preparing:        return String(localized: "Hazırlanıyor")
+        case .recording:        return String(localized: "Kaydediliyor")
+        case .paused:           return String(localized: "Duraklatıldı")
+        case .processing:       return String(localized: "İşleniyor")
         // Hata metninin tamamı buraya gelirse 12pt tracked all-caps'e sokulup
         // Türkçe yazımı bozuluyordu. Ayrıntı artık kurtarma panelinde.
-        case .failed:        return String(localized: "İşlenemedi")
+        case .couldNotStart:    return String(localized: "Kayıt başlatılamadı")
+        case .processingFailed: return String(localized: "İşlenemedi")
         }
     }
 
@@ -363,24 +367,30 @@ public struct RecordingView: View {
 
     // MARK: Kontroller
 
+    /// Devam düğmesi işe yarar mı. Disk yazılamıyorken devam etmek ekranda
+    /// "Kaydediliyor" yazıp hiçbir şey kaydetmemek olurdu; servis de reddediyor.
+    private var canResume: Bool {
+        recorder.stallReason != .writeFailed
+    }
+
     private var controls: some View {
         HStack(spacing: AuraTheme.Spacing.stackLG) {
             secondaryControl(icon: "trash", label: String(localized: "Kaydı sil")) {
                 showCancelConfirm = true
             }
-            .disabled(phase == .processing)
+            .disabled(!phase.isCapturing)
 
             // Ana buton mockup'ta duraklat/devam; durdurma yan tarafta.
             Button {
                 if phase == .paused {
-                    // Fazı KOŞULSUZ `.recording` yapmak m7'yi aynen geri
-                    // getiriyordu: devam başarısızsa hiçbir @Published değer
+                    // Fazı KOŞULSUZ `.recording` yapmak eski bir hatayı geri
+                    // getirirdi: devam başarısızsa hiçbir @Published değer
                     // değişmiyor, gözlemciler tetiklenmiyor ve ekran
                     // "KAYDEDİLİYOR" yazarken WAV'a tek bayt gitmiyordu.
-                    phase = recorder.resumeRecording() ? .recording : .paused
+                    if recorder.resumeRecording() { session.syncPaused(false) }
                 } else {
                     recorder.pauseRecording()
-                    phase = .paused
+                    session.syncPaused(true)
                 }
             } label: {
                 Image(systemName: phase == .paused ? "play.fill" : "pause.fill")
@@ -391,34 +401,36 @@ public struct RecordingView: View {
                     .auraGlow(AuraTheme.error, radius: 24, opacity: 0.25)
             }
             .buttonStyle(.plain)
-            .disabled(phase == .processing || phase == .preparing)
+            .disabled(!phase.isCapturing || (phase == .paused && !canResume))
             .sensoryFeedback(.impact(weight: .medium), trigger: phase)
             .accessibilityLabel(phase == .paused ? "Devam et" : "Duraklat")
 
             secondaryControl(icon: "stop.fill", label: String(localized: "Kaydı bitir")) {
-                Task { await stopAndProcess() }
+                stopAndProcess()
             }
-            .disabled(phase == .processing || phase == .preparing)
+            .disabled(!phase.isCapturing)
         }
     }
 
-    // MARK: Kesinti uyarısı
+    // MARK: Kayıt durdu uyarısı
 
-    /// Kesinti sonrası motor geri gelemediğinde gösterilir.
+    /// Kayıt kendiliğinden durduğunda gösterilir.
     ///
     /// Sessiz bırakıldığında kullanıcı konuşmaya devam ediyor, WAV'a hiçbir
-    /// şey yazılmıyor ve bunu ancak kaydı bitirince anlıyordu.
-    private var interruptionBanner: some View {
+    /// şey yazılmıyor ve bunu ancak kaydı bitirince anlıyordu. Metin NEDENE
+    /// göre değişiyor: eskiden kulaklık çıkarıldığında da, disk dolduğunda da
+    /// "başka bir uygulama mikrofonu aldı" deniyordu.
+    private var stallBanner: some View {
         HStack(alignment: .top, spacing: AuraTheme.Spacing.gutter) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 15))
                 .foregroundStyle(AuraTheme.warning)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Kayıt kesildi")
+                Text(stallTitle)
                     .font(AuraFont.bodySmall.weight(.semibold))
                     .foregroundStyle(AuraTheme.onSurface)
-                Text("Başka bir uygulama mikrofonu aldı. Devam etmek için oynat tuşuna bas ya da kaydı bitir.")
+                Text(stallMessage)
                     .font(AuraFont.bodySmall)
                     .foregroundStyle(AuraTheme.onSurfaceVariant)
                     .fixedSize(horizontal: false, vertical: true)
@@ -431,79 +443,142 @@ public struct RecordingView: View {
         .padding(.bottom, AuraTheme.Spacing.stackSM)
     }
 
+    private var stallTitle: String {
+        switch recorder.stallReason {
+        case .some(.writeFailed):
+            return String(localized: "Ses kaydedilemiyor")
+        case .some(.interruption), .some(.inputLost), .none:
+            return String(localized: "Kayıt kesildi")
+        }
+    }
+
+    private var stallMessage: String {
+        switch recorder.stallReason {
+        case .some(.writeFailed):
+            return String(localized: "Ses diske yazılamadı; cihazda yer kalmamış olabilir. O ana kadarki ses korunuyor, kaydı bitirip işleyebilirsin.")
+        case .some(.inputLost):
+            return String(localized: "Ses girişi değişti ve kayıt durdu. Devam etmek için oynat tuşuna bas ya da kaydı bitir.")
+        case .some(.interruption), .none:
+            return String(localized: "Başka bir uygulama mikrofonu aldı. Devam etmek için oynat tuşuna bas ya da kaydı bitir.")
+        }
+    }
+
     // MARK: Hata kurtarma
 
-    private func failurePanel(_ message: String) -> some View {
+    /// Kayıt hiç başlamadı: ne ses var ne not.
+    ///
+    /// Eskiden bu durum işleme hatasıyla aynı paneli kullanıyordu ve mikrofon
+    /// iznini reddeden kullanıcı "Kayıt notlarına kaydedildi, sesi duruyor"
+    /// okuyordu — var olmayan bir kaydın saklandığı söyleniyor, izni açmanın
+    /// yolu gösterilmiyordu.
+    private func startFailurePanel(_ failure: RecordingStartFailure) -> some View {
         VStack(spacing: AuraTheme.Spacing.stackMD) {
+            failureHeader(title: String(localized: "Kayıt başlatılamadı"), message: failure.message)
 
-            HStack(alignment: .top, spacing: AuraTheme.Spacing.gutter) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 18))
-                    .foregroundStyle(AuraTheme.warning)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("İşleme tamamlanamadı")
-                        .font(AuraFont.bodyLarge)
-                        .foregroundStyle(AuraTheme.onSurface)
-                    // Hata metni gövde yazısı olarak veriliyor: eskiden tüm
-                    // cümle 12pt tracked all-caps'e sokuluyordu ve Türkçe
-                    // yazımı bozuluyordu.
-                    Text(message)
-                        .font(AuraFont.bodySmall)
-                        .foregroundStyle(AuraTheme.onSurfaceVariant)
-                        .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: AuraTheme.Spacing.gutter) {
+                if failure == .microphoneDenied {
+                    // Reddedilmiş izin uygulama içinden yeniden sorulamıyor;
+                    // düğmenin yapabileceği tek dürüst şey Ayarlar'ı açmak.
+                    primaryPanelButton(String(localized: "Ayarları aç")) {
+                        openSystemSettings()
+                    }
                 }
-
-                Spacer(minLength: 0)
+                secondaryPanelButton(String(localized: "Kapat")) {
+                    session.closeWithoutSaving()
+                }
             }
+        }
+        .padding(AuraTheme.Spacing.stackMD)
+        .glassSurface(borderColor: AuraTheme.warning.opacity(0.30))
+    }
 
+    /// Kayıt nota yazıldı ama işleme tamamlanamadı.
+    private func processingFailurePanel(_ message: String) -> some View {
+        VStack(spacing: AuraTheme.Spacing.stackMD) {
+            failureHeader(title: String(localized: "İşleme tamamlanamadı"), message: message)
+
+            // Söz not detayındaki yeniden işleme kartına dayanıyor: ekran
+            // kapandıktan sonra da `.failed` not oradan tekrar işlenebiliyor.
             Text("Kayıt notlarına kaydedildi, sesi duruyor. İstediğin zaman tekrar deneyebilirsin.")
                 .font(AuraFont.bodySmall)
                 .foregroundStyle(AuraTheme.onSurfaceVariant)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: AuraTheme.Spacing.gutter) {
-                Button {
-                    guard let pendingNote else { return }
-                    startProcessing(pendingNote)
-                } label: {
-                    Text("TEKRAR DENE")
-                        .font(AuraFont.labelCaps)
-                        .tracking(AuraFont.labelCapsTracking)
-                        .foregroundStyle(AuraTheme.onPrimary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background {
-                            RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
-                                .fill(AuraTheme.primary)
-                        }
+                primaryPanelButton(String(localized: "TEKRAR DENE")) {
+                    session.retry()
                 }
-                .buttonStyle(.plain)
-                .disabled(pendingNote == nil)
+                .disabled(session.pendingNote == nil)
 
-                Button {
-                    keepFailedNoteAndClose()
-                } label: {
-                    Text("NOTLARA GİT")
-                        .font(AuraFont.labelCaps)
-                        .tracking(AuraFont.labelCapsTracking)
-                        .foregroundStyle(AuraTheme.onSurface)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 14)
-                        .background {
-                            RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
-                                .fill(AuraTheme.surfaceContainerHigh)
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
-                                        .strokeBorder(AuraTheme.hairline, lineWidth: 1)
-                                }
-                        }
+                secondaryPanelButton(String(localized: "NOTLARA GİT")) {
+                    session.keepFailedNoteAndClose()
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(AuraTheme.Spacing.stackMD)
         .glassSurface(borderColor: AuraTheme.warning.opacity(0.30))
+    }
+
+    private func failureHeader(title: String, message: String) -> some View {
+        HStack(alignment: .top, spacing: AuraTheme.Spacing.gutter) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(AuraTheme.warning)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title)
+                    .font(AuraFont.bodyLarge)
+                    .foregroundStyle(AuraTheme.onSurface)
+                // Hata metni gövde yazısı olarak veriliyor: eskiden tüm
+                // cümle 12pt tracked all-caps'e sokuluyordu ve Türkçe
+                // yazımı bozuluyordu.
+                Text(message)
+                    .font(AuraFont.bodySmall)
+                    .foregroundStyle(AuraTheme.onSurfaceVariant)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    /// Panel düğmesi. Metin çağıranda yerelleştiriliyor; büyük harfe çevirme
+    /// cihaz diline göre yapılıyor (yerel ayarsız `uppercased()` Türkçede
+    /// "i"yi "I" yapar).
+    private func primaryPanelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title.uppercased(with: Locale.current))
+                .font(AuraFont.labelCaps)
+                .tracking(AuraFont.labelCapsTracking)
+                .foregroundStyle(AuraTheme.onPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background {
+                    RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
+                        .fill(AuraTheme.primary)
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func secondaryPanelButton(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title.uppercased(with: Locale.current))
+                .font(AuraFont.labelCaps)
+                .tracking(AuraFont.labelCapsTracking)
+                .foregroundStyle(AuraTheme.onSurface)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background {
+                    RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
+                        .fill(AuraTheme.surfaceContainerHigh)
+                        .overlay {
+                            RoundedRectangle(cornerRadius: AuraTheme.Radius.large, style: .continuous)
+                                .strokeBorder(AuraTheme.hairline, lineWidth: 1)
+                        }
+                }
+        }
+        .buttonStyle(.plain)
     }
 
     private func secondaryControl(
@@ -534,16 +609,16 @@ public struct RecordingView: View {
                 // Belirsiz spinner yerine gerçek yüzde: 45 dakikalık kayıtta
                 // zamanın neredeyse tamamı transkripsiyonda geçiyor ve donuk
                 // bir spinner kullanıcıya "takıldı" dedirtiyordu.
-                ProgressView(value: progressModel.fraction)
+                ProgressView(value: session.progress.fraction)
                     .progressViewStyle(.linear)
                     .tint(accent)
 
-                Text(progressModel.stage.label)
+                Text(session.progress.stage.label)
                     .font(AuraFont.bodyLarge)
                     .foregroundStyle(AuraTheme.onSurface)
                     .multilineTextAlignment(.center)
 
-                Text("%\(Int((progressModel.fraction * 100).rounded()))")
+                Text("%\(Int((session.progress.fraction * 100).rounded()))")
                     .font(AuraFont.digitMono)
                     .monospacedDigit()
                     .foregroundStyle(AuraTheme.onSurfaceVariant)
@@ -558,7 +633,7 @@ public struct RecordingView: View {
                 // İptal edilebilirlik şart: uzun bir işlemede tek çıkış yolu
                 // uygulamayı öldürmek olmamalı.
                 Button {
-                    cancelProcessing()
+                    session.cancelProcessing()
                 } label: {
                     Text("VAZGEÇ")
                         .font(AuraFont.labelCaps)
@@ -584,11 +659,15 @@ public struct RecordingView: View {
     // MARK: Akış
 
     private func beginRecording() async {
-        guard phase == .preparing else { return }
+        guard session.phase == .preparing, !session.isClosed else { return }
 
         let granted = await AudioRecorderService.requestMicrophonePermission()
+
+        // İzin penceresi açıkken kullanıcı ekranı kapatmış olabilir: kapanmış
+        // bir ekranın arkasında mikrofonu açmak, görünmez bir kayıt demek.
+        guard session.phase == .preparing, !session.isClosed else { return }
         guard granted else {
-            phase = .failed(AuraError.microphonePermissionDenied.errorDescription ?? String(localized: "Mikrofon izni yok"))
+            session.startFailed(.microphoneDenied)
             return
         }
 
@@ -598,124 +677,49 @@ public struct RecordingView: View {
 
         do {
             try recorder.startRecording()
-            phase = .recording
+            session.recordingStarted()
         } catch {
-            phase = .failed(error.localizedDescription)
+            session.startFailed(RecordingStartFailure(error: error))
         }
     }
 
-    private func stopAndProcess() async {
-        guard phase == .recording || phase == .paused else { return }
-
-        let result = recorder.stopRecording()
-        guard let fileURL = result.fileURL, result.duration >= 1.0 else {
-            // 1 saniyeden kısa kayıtları not olarak saklamanın anlamı yok.
-            if let url = result.fileURL { try? FileManager.default.removeItem(at: url) }
-            onFinish(nil)
-            dismiss()
-            return
-        }
-
-        // Motor çalışmadan ÖNCE notu yaz.
-        //
-        // Eskiden ses dosyası "kullanıcı tekrar denesin diye" korunuyordu ama
-        // hiçbir NoteEntity onu referans etmediği için bir sonraki açılışta
-        // prune siliyordu: uçakta işleme patlayan kullanıcı uygulamayı kapatıp
-        // açtığında kaydını bulamıyordu. Artık bu noktadan sonra ne olursa
-        // olsun (hata, çökme, kullanıcının uygulamayı öldürmesi) kayıt duruyor.
-        let note = NoteSummary(
-            title: intent.contextTitle ?? defaultTitle(),
-            durationSeconds: result.duration,
-            mode: intent.mode,
+    /// Kaydı durdurup işlemeyi başlatır. Eşzamanlı: ikinci bir çağrıyı
+    /// (çift dokunuş, kota gözlemcisinin yeniden tetiklenmesi) model eliyor.
+    private func stopAndProcess() {
+        let recorder = self.recorder
+        session.stopAndProcess(
             template: template,
-            summaryMarkdown: "",
-            rawTranscript: "",
-            waveformPreview: AudioWaveformProcessor.downsample(recorder.audioLevels, to: 24),
-            audioFileName: fileURL.lastPathComponent,
-            sourceTrigger: intent.source,
-            processingState: .processing
+            title: intent.contextTitle ?? defaultTitle(),
+            stopRecorder: { recorder.stopRecording() },
+            waveformPreview: { recorder.waveformPreview(count: RecordingSessionModel.previewBarCount) }
         )
-        pendingNote = note
-        _ = try? await repository.insert(note)
-
-        startProcessing(note)
     }
 
-    /// İşlemeyi iptal edilebilir bir görevde başlatır.
-    private func startProcessing(_ note: NoteSummary) {
-        processingTask?.cancel()
-        progressModel.reset()
-        processingTask = Task { await process(note) }
-    }
-
-    private func cancelProcessing() {
-        processingTask?.cancel()
-    }
-
-    /// Transkripsiyon + özetleme. Hata sonrası "Tekrar dene" de buraya giriyor.
-    private func process(_ note: NoteSummary) async {
-
-        guard let fileName = note.audioFileName else { return }
-        let fileURL = DatabaseManager.audioURL(for: fileName)
-
-        phase = .processing
-
-        // Kapanış yalnızca bu yerel referansı yakalıyor; `self` (View struct'ı)
-        // Sendable olmadığı için oraya giremez.
-        let reporter = progressModel
-
-        var updated = note
-        do {
-            let output = try await router.execute(
-                request: ProcessingRequest(
-                    audioFileURL: fileURL,
-                    durationSeconds: note.durationSeconds,
-                    mode: intent.mode,
-                    summaryTemplate: template
-                ),
-                progress: { stage, value in reporter.report(stage, value) }
-            )
-
-            updated.summaryMarkdown = output.summaryMarkdown
-            updated.rawTranscript = output.rawTranscript
-            updated.detectedLanguage = output.detectedLanguage
-            updated.processingState = .ready
-            updated.failureReason = nil
-
-            // Son yazma DashboardViewModel'de: `insert` upsert olduğu için
-            // aynı kimlik üzerine yazıyor, ikinci bir not oluşmuyor.
-            onFinish(RecordingOutcome(note: updated, segments: output.segments))
-            dismiss()
-
-        } catch {
-            // İptal kullanıcının kendi kararı; hata gibi sunulmamalı ama not
-            // yine de tekrar denenebilir kalmalı.
-            let reason = error is CancellationError
-                ? String(localized: "İşleme durduruldu. Ses duruyor, istediğin zaman tekrar deneyebilirsin.")
-                : error.localizedDescription
-
-            updated.processingState = .failed
-            updated.failureReason = reason
-            pendingNote = updated
-            _ = try? await repository.insert(updated)
-
-            phase = .failed(reason)
+    /// Üst bardaki kapatma düğmesi — ne yapacağı faza bağlı.
+    private func closeTapped() {
+        switch phase {
+        case .recording, .paused:
+            if recorder.currentDuration > 1 {
+                showCancelConfirm = true
+            } else {
+                recorder.cancelRecording()
+                session.closeWithoutSaving()
+            }
+        case .processingFailed:
+            // Eskiden burada da süre 1 saniyeyi geçtiği için silme onayı
+            // açılıyordu; başarısız notu bırakıp çıkmak beklenen hareket.
+            session.keepFailedNoteAndClose()
+        case .preparing, .couldNotStart:
+            recorder.cancelRecording()
+            session.closeWithoutSaving()
+        case .processing:
+            break
         }
     }
 
-    /// Başarısız notu listede bırakıp ekranı kapatır.
-    private func keepFailedNoteAndClose() {
-        onFinish(nil)
-        dismiss()
-    }
-
-    /// Başarısız notu ve sesini tamamen siler.
-    private func discardFailedNote() async {
-        if let pendingNote {
-            _ = try? await repository.delete(id: pendingNote.id)
-        }
-        onFinish(nil)
-        dismiss()
+    private func openSystemSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        openURL(url)
     }
 
     private func defaultTitle() -> String {

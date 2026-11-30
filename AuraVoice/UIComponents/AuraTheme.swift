@@ -137,24 +137,42 @@ public enum AuraFont {
     /// optik boyut ayarıyla iOS'ta daha doğru davranır ve paket boyutu eklemez.
     public static let useBundledInter = false
 
-    private static func text(_ size: CGFloat, _ weight: Font.Weight) -> Font {
+    /// Jetonlar sabit punto DEĞİL, metin stiline bağlı.
+    ///
+    /// Eskiden `.system(size:weight:)` kullanılıyordu ve o çağrı biçimi
+    /// kullanıcının metin boyutu ayarıyla ÖLÇEKLENMİYOR: yukarıdaki "dinamik
+    /// tip" gerekçesine rağmen uygulamanın hiçbir ekranı büyük metin kullanan
+    /// kullanıcı için büyümüyordu. Metin stili, varsayılan ayarda mockup'taki
+    /// puntoyu (34/22/17/15/12) veriyor ve ayar değiştikçe sistemle birlikte
+    /// ölçekleniyor. Tek fark başlık: en yakın stil `title2` 22pt, mockup 24pt.
+    ///
+    /// `size` yalnız Inter yolunda kullanılıyor; orada da `relativeTo` ile
+    /// aynı stile bağlanıyor.
+    private static func text(_ style: Font.TextStyle, size: CGFloat, _ weight: Font.Weight) -> Font {
         useBundledInter
-            ? .custom("Inter", size: size).weight(weight)
-            : .system(size: size, weight: weight)
+            ? .custom("Inter", size: size, relativeTo: style).weight(weight)
+            : .system(style, design: .default, weight: weight)
     }
 
     /// Rakam gösterimleri (süre, dakika) — mockup'ta Be Vietnam Pro.
-    private static func digits(_ size: CGFloat, _ weight: Font.Weight) -> Font {
-        .system(size: size, weight: weight, design: .rounded)
+    private static func digits(_ style: Font.TextStyle, _ weight: Font.Weight) -> Font {
+        .system(style, design: .rounded, weight: weight)
     }
 
-    public static let displayLarge = text(34, .bold)
-    public static let headlineMedium = text(24, .semibold)
-    public static let bodyLarge = text(17, .regular)
-    public static let bodySmall = text(15, .regular)
-    public static let labelCaps = text(12, .semibold)
-    public static let digitMono = digits(17, .medium)
-    public static let durationDisplay = digits(48, .medium)
+    public static let displayLarge = text(.largeTitle, size: 34, .bold)
+    public static let headlineMedium = text(.title2, size: 24, .semibold)
+    public static let bodyLarge = text(.body, size: 17, .regular)
+    public static let bodySmall = text(.subheadline, size: 15, .regular)
+    public static let labelCaps = text(.caption, size: 12, .semibold)
+    public static let digitMono = digits(.body, .medium)
+
+    /// Büyük sayaç (kota halkası, kayıt süresi) BİLEREK sabit 48pt.
+    ///
+    /// Sabit çaplı bir halkanın ve tek satırlık bir sayacın içinde duruyor;
+    /// 48pt'e denk gelen bir metin stili de yok (en büyüğü 34pt). Ölçeklenseydi
+    /// en büyük ayarlarda çerçevesinden taşardı. Aynı bilgi her iki ekranda da
+    /// ölçeklenen gövde metniyle ayrıca yazılı.
+    public static let durationDisplay: Font = .system(size: 48, weight: .medium, design: .rounded)
 
     // Harf aralığı (em değerleri pt karşılığına çevrildi)
     //
@@ -258,6 +276,16 @@ public enum AuraFormat {
         formatter.unitStyle = .medium
         formatter.numberFormatter.maximumFractionDigits = value < 10 ? 1 : 0
         return formatter.string(from: measurement)
+    }
+
+    /// Etiket başlıkları için YEREL AYARLI büyük harf.
+    ///
+    /// Swift'in parametresiz `uppercased()`'ı yerel ayardan bağımsız: 'i' her
+    /// dilde 'I' oluyor. Kaynak dilimiz Türkçe ve orada doğrusu 'İ' — düz
+    /// çağrı "Sistem" için "SISTEM", "Nis" (Nisan) için "NIS" üretiyordu.
+    /// Tek yardımcı, çağıranların yerel ayarı unutmasını engelliyor.
+    public static func caps(_ text: String, locale: Locale = .current) -> String {
+        text.uppercased(with: locale)
     }
 
     /// Toplantı satırı için "14:30 · 45 dk"

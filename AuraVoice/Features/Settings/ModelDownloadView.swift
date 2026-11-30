@@ -4,7 +4,7 @@
 //
 //  Cihaz içi model indirme — mockup'taki "Secure AI Models" ekranı.
 //
-//  Bu ürünün en kritik ikna anı: kullanıcıdan 78–480 MB indirmesini
+//  Bu ürünün en kritik ikna anı: kullanıcıdan 77–627 MB indirmesini
 //  istiyoruz. Ekran bunu hak etmeli, o yüzden önce KARŞILIĞINDA NE
 //  KAZANDIĞI anlatılıyor (uçak modunda çalışma, verinin cihazdan
 //  çıkmaması), sonra seçenekler geliyor.
@@ -12,11 +12,74 @@
 
 import SwiftUI
 
+// MARK: - Yeniden giriş kapısı
+
+/// "İndir" düğmesinin yeniden giriş kapısı — görevlerden ayrılmış saf durum.
+///
+/// NEDEN AYRI: kapı eskiden tek bir `tasks[kind]` tutamağıydı ve iki ayrı işi
+/// (süren indirme, iptal sonrası temizlik) aynı yuvada taşıyordu. İptal
+/// edilen indirme görevi biterken o yuvayı koşulsuz boşaltıyor, böylece
+/// TEMİZLİK görevinin tutamağını siliyordu. Açılan pencerede "İndir"e basan
+/// kullanıcının yeni indirmesi başlıyor, ardından uyanan temizlik o yeni
+/// indirmenin klasörünü siliyordu.
+///
+/// İki küme, iki işi birbirinden bağımsız tutuyor: indirme görevi yalnız
+/// kendi kaydını kapatabiliyor, kapı ise ikisi de bitmeden açılmıyor.
+struct DownloadReentryGate<Key: Hashable & Sendable>: Sendable {
+
+    private(set) var downloading: Set<Key> = []
+    private(set) var cleaning: Set<Key> = []
+
+    init() {}
+
+    /// Yeni indirme başlatılabilir mi.
+    func canStart(_ key: Key) -> Bool {
+        !downloading.contains(key) && !cleaning.contains(key)
+    }
+
+    /// İndirmeyi kaydeder. Kapı kapalıysa `false` döner ve hiçbir şey değişmez.
+    mutating func beginDownload(_ key: Key) -> Bool {
+        guard canStart(key) else { return false }
+        downloading.insert(key)
+        return true
+    }
+
+    /// İndirme görevi bitti (başarı, hata ya da iptal). Temizlik kaydına
+    /// DOKUNMUYOR — eski hatanın tam yeri burasıydı.
+    mutating func finishDownload(_ key: Key) {
+        downloading.remove(key)
+    }
+
+    /// İptal istendi; temizlik bitene kadar kapı kapalı kalacak. Süren bir
+    /// indirme yoksa ya da temizlik zaten sürüyorsa `false` (çift dokunuş).
+    mutating func beginCleanup(_ key: Key) -> Bool {
+        guard downloading.contains(key), !cleaning.contains(key) else { return false }
+        cleaning.insert(key)
+        return true
+    }
+
+    mutating func finishCleanup(_ key: Key) {
+        cleaning.remove(key)
+    }
+}
+
 // MARK: - ViewModel
 
 @MainActor
 @Observable
 public final class ModelDownloadViewModel {
+
+    /// Uygulama ömürlü tek örnek; ekran bunu kullanıyor.
+    ///
+    /// İndirme durumu EKRANIN ömrüne bağlıydı: her açılış yeni bir view model
+    /// kuruyor, o da satırları yalnız diskteki kurulum kaydından üretiyordu.
+    /// 600 MB'lık indirme sürerken ekrandan çıkan kullanıcı geri geldiğinde
+    /// satırı "İndir" olarak görüyor (indirme görünmez sürerken), tekrar
+    /// basınca aynı varyant için ikinci bir indirme başlıyordu — biri hata
+    /// alırsa yarım dosya temizliği ötekinin dosyalarını da siliyordu.
+    /// Tek örnek, süren indirmeyi ve yeniden giriş kapısını ekranlar arasında
+    /// taşıyor.
+    public static let shared = ModelDownloadViewModel()
 
     public enum RowState: Equatable, Sendable {
         case available
@@ -59,7 +122,17 @@ public final class ModelDownloadViewModel {
     @ObservationIgnored private let diarizer: SpeakerKitDiarizer
     @ObservationIgnored private let neuralInstaller: NeuralModelInstaller
     @ObservationIgnored private let quota: QuotaManager
+    /// Süren indirme görevleri — yalnızca İPTAL edebilmek için tutuluyor.
+    /// "Yeni indirme başlayabilir mi" sorusunu `gate` cevaplıyor.
     @ObservationIgnored private var tasks: [Kind: Task<Void, Never>] = [:]
+    @ObservationIgnored private var gate = DownloadReentryGate<Kind>()
+
+    /// "ÖNERİLEN" rozetinin gittiği TEK varyant.
+    ///
+    /// Rozet eskiden Base satırındaydı, large-v3-turbo'nun alt başlığı ise
+    /// "önerilen" diyordu: kullanıcı aynı listede iki çelişen öneri görüyordu.
+    /// Rozet metnin gösterdiği yere taşındı; ikisi artık aynı varyantı söylüyor.
+    static let recommendedVariant: WhisperKitEngine.Variant = .largeV3Turbo
 
     public init(
         manager: OfflineModelManager = .shared,
@@ -100,7 +173,7 @@ public final class ModelDownloadViewModel {
                 megabytes: variant.approximateMegabytes,
                 state: currentState(for: .speech(variant),
                                     fallback: installed.contains(variant.rawValue) ? .installed : .available),
-                isRecommended: variant == .base
+                isRecommended: variant == Self.recommendedVariant
             )
         } + [
             Row(
@@ -173,7 +246,8 @@ public final class ModelDownloadViewModel {
     // MARK: Eylemler
 
     public func download(_ kind: Kind) {
-        guard tasks[kind] == nil else { return }
+        // Kapı hem süren indirmeye hem süren temizliğe bakıyor.
+        guard gate.beginDownload(kind) else { return }
         setState(.downloading(0), for: kind)
 
         tasks[kind] = Task { [weak self] in
@@ -215,7 +289,10 @@ public final class ModelDownloadViewModel {
                     await self.discardPartialDownload(kind)
                 }
             }
+            // Görev yalnız KENDİ kaydını kapatıyor. İptal yolunda temizlik
+            // kaydı `gate` içinde ayrı duruyor; kapı o bitene kadar açılmıyor.
             self.tasks[kind] = nil
+            self.gate.finishDownload(kind)
             await self.refresh()
         }
     }
@@ -234,18 +311,19 @@ public final class ModelDownloadViewModel {
     }
 
     public func cancel(_ kind: Kind) {
-        guard let running = tasks[kind] else { return }
+        guard let running = tasks[kind], gate.beginCleanup(kind) else { return }
         running.cancel()
         setState(.available, for: kind)
 
-        // Handle ŞİMDİ silinmiyor. Silinseydi `download`'ın yeniden giriş
-        // kapısı anında açılır, kullanıcı hemen tekrar "İndir"e basabilir ve
-        // kuyruğa alınmış temizlik YENİ indirmenin klasörünü silerdi.
-        tasks[kind] = Task { [weak self] in
+        // Kapı ŞİMDİ açılmıyor. Açılsaydı kullanıcı hemen tekrar "İndir"e
+        // basabilir ve kuyruğa alınmış temizlik YENİ indirmenin klasörünü
+        // silerdi. Temizlik kaydı indirme görevinin tutamağından AYRI: görev
+        // biterken kendi kaydını kapatması bu kaydı silmiyor.
+        Task { [weak self] in
             _ = await running.value
             guard let self else { return }
             await self.discardPartialDownload(kind)
-            self.tasks[kind] = nil
+            self.gate.finishCleanup(kind)
         }
     }
 
@@ -297,7 +375,8 @@ public final class ModelDownloadViewModel {
             return String(localized: "Eski cihazlar için. En düşük pil tüketimi.")
         case .base:
             // Artık "önerilen" bu değil: Türkçe'de large sınıfıyla arasında
-            // Whisper makalesinin ölçtüğü kadar büyük fark var.
+            // Whisper makalesinin ölçtüğü kadar büyük fark var. Rozet de
+            // (`recommendedVariant`) bu satırdan alındı.
             return String(localized: "Küçük cihazlar için denge.")
         case .small:
             return String(localized: "Karmaşık terimler ve çok konuşmacılı kayıtlar için iyi.")
@@ -320,7 +399,9 @@ public final class ModelDownloadViewModel {
 
 public struct ModelDownloadView: View {
 
-    @State private var viewModel = ModelDownloadViewModel()
+    /// Paylaşılan örnek: süren indirme ekran kapanıp açıldığında da görünür
+    /// kalsın ve ikinci kez başlatılamasın (bkz. `ModelDownloadViewModel.shared`).
+    @State private var viewModel = ModelDownloadViewModel.shared
 
     public init() {}
 
@@ -467,7 +548,7 @@ public struct ModelDownloadView: View {
                         // çekilmiş gibi okunuyordu.
                         if row.isRecommended, row.state != .installed, !row.isDownloading {
                             Text("ÖNERİLEN")
-                                .font(.system(size: 9, weight: .bold))
+                                .font(.system(.caption2, design: .default, weight: .bold))
                                 .tracking(AuraFont.trackingSafe(0.5))
                                 .foregroundStyle(AuraTheme.primary)
                                 .padding(.horizontal, 6)

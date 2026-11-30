@@ -57,12 +57,18 @@ public extension OfflineModelManager {
     /// Kurulu sayılmak için dosyanın VAR OLMASI yetmiyor, tam boyutta olması
     /// gerekiyor: yarım kalmış 1 GB'lık bir indirme "kurulu" görünüp her
     /// özetlemede sessizce çıkarımsala düşürürdü.
-    nonisolated static func isNeuralSummarizerReady() -> Bool {
-        let url = neuralModelURL
+    ///
+    /// Yol ve beklenen boyut verilebiliyor ki "tam boyut" kuralı 1,28 GB'lık
+    /// gerçek dosya olmadan sınanabilsin; eskiden testler yalnızca "CI'da
+    /// model yok" durumuna bakabiliyordu.
+    nonisolated static func isNeuralSummarizerReady(
+        at url: URL = neuralModelURL,
+        expectedBytes: Int = NeuralModel.expectedBytes
+    ) -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
               let size = values.fileSize
         else { return false }
-        return size == NeuralModel.expectedBytes
+        return size == expectedBytes
     }
 
     /// Yarım kalmış indirmeyi temizler.

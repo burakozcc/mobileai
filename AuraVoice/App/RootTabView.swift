@@ -20,11 +20,17 @@ public enum AuraTab: String, CaseIterable, Identifiable, Sendable {
 
     public var id: String { rawValue }
 
+    /// Çevrilmiş başlık.
+    ///
+    /// `String(localized:)` burada şart: bu değer `Text(tab.title)` ve
+    /// `accessibilityLabel(tab.title)` içine `String` DEĞİŞKENİ olarak
+    /// giriyor ve SwiftUI'nin o aşırı yüklemesi yerelleştirme araması yapmıyor.
+    /// Düz dizge sabiti dönerken sekme çubuğu sekiz dilde de Türkçe kalıyordu.
     public var title: String {
         switch self {
-        case .dashboard: return "Panel"
-        case .notes:     return "Notlar"
-        case .settings:  return "Ayarlar"
+        case .dashboard: return String(localized: "Panel")
+        case .notes:     return String(localized: "Notlar")
+        case .settings:  return String(localized: "Ayarlar")
         }
     }
 
@@ -68,6 +74,13 @@ public struct RootTabView: View {
         .fullScreenCover(isPresented: $needsOnboarding) {
             OnboardingView { needsOnboarding = false }
         }
+        // Tipografi artık metin boyutu ayarıyla ölçekleniyor; üst sınır
+        // BİLEREK konuyor. Ekranların hiçbiri en büyük erişilebilirlik
+        // boyutlarında bir cihazda görülmedi ve yan yana duran kartlar (mod
+        // seçici, model satırları) o boyutlarda taşar. Sınır, doğrulanmamış
+        // bir yerleşimin okunmaz hâle gelmesi yerine "büyük ama sığan" metni
+        // seçiyor; cihazda bakıldıkça yukarı çekilmeli.
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }
 
@@ -101,6 +114,11 @@ public struct AuraTabBar: View {
                 .fill(AuraTheme.hairline)
                 .frame(height: 1)
         }
+        // Çubuğun yüksekliği ekranların alt boşluğuna sabit sayılarla
+        // yazılmış (Dashboard'da 140pt pay, kayıt düğmesi 108pt yukarıda).
+        // Etiketler sınırsız büyürse çubuk içeriğin ve düğmenin üstüne biner;
+        // sistem sekme çubuğu da aynı nedenle etiketini büyütmüyor.
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
     }
 
     private func item(for tab: AuraTab) -> some View {

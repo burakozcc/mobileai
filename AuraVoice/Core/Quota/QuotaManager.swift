@@ -15,6 +15,19 @@
 //  iki havuz da aynı anda, aynı takvim sınırında yenileniyor — kullanıcının
 //  aklında iki farklı yenileme tarihi tutmasını istemiyoruz.
 //
+//  HER HAVUZDA İKİ KOVA var: PLAN kovası ve EK kova.
+//
+//  · Plan kovası aylık dakika. Dönem sınırında plan değerine EŞİTLENİR
+//    (birikmez), plan değişince iki plan arasındaki fark kadar oynar,
+//    senkronda sunucunun dediği yazılır.
+//  · Ek kova imzalı biletle gelen dakika (`addMinutes`). Yenileme, plan
+//    değişimi ve senkron ona DOKUNMAZ; yalnızca harcandıkça azalır.
+//
+//  İkisi tek alanda dururken ayın 29'unda bozdurulan 45 dakikalık bilet, iki
+//  gün sonraki yenilemede plan değerinin üzerine yazılıp siliniyordu. Düşüm
+//  önce plan kovasından yapılıyor: o zaten dönem sonunda yanacak, kalıcı olan
+//  ek dakika en son harcanmalı.
+//
 //  Depolama enjekte edilebilir: üretimde Keychain, testte bellek içi. Bu ayrım
 //  CI'da ortaya çıkan gerçek bir hatadan doğdu — eski sürüm `SecItemAdd`/
 //  `SecItemUpdate` dönüş kodlarını yok sayıyordu, yazma başarısız olduğunda
@@ -45,6 +58,7 @@ extension QuotaLane {
 
 public protocol QuotaStorage: Sendable {
 
+    /// PLAN kovasının bakiyesi (saniye). Ek kova ayrı: `readTopUpSeconds`.
     func readBalanceSeconds(_ lane: QuotaLane) -> Double?
     /// `false` → yazma başarısız; çağıran bunu kullanıcıya yansıtmalı.
     @discardableResult func writeBalanceSeconds(_ seconds: Double, lane: QuotaLane) -> Bool
@@ -73,6 +87,23 @@ public protocol QuotaStorage: Sendable {
     /// İçinde bulunulan kota döneminin başlangıcı — İKİ HAVUZ İÇİN ORTAK.
     func readPeriodStart() -> Date?
     @discardableResult func writePeriodStart(_ date: Date) -> Bool
+
+    /// Biletle gelen EK dakika kovası (saniye).
+    ///
+    /// Plan bakiyesinden ayrı duruyor çünkü ömürleri farklı: plan bakiyesi
+    /// her dönem plan değerine eşitleniyor, ek dakika ise harcanana kadar
+    /// kalıyor. Aynı alanda dururlarken yenileme bilet dakikasını siliyordu.
+    func readTopUpSeconds(_ lane: QuotaLane) -> Double?
+    @discardableResult func writeTopUpSeconds(_ seconds: Double, lane: QuotaLane) -> Bool
+
+    /// Dönem ızgarasının ÇIPASI — ay sınırlarının hesaplandığı ilk tarih.
+    ///
+    /// `readPeriodStart` her yenilemede ilerliyor; sınırlar ondan türetilince
+    /// 31 Ocak'ta başlayan dönem 28 Şubat'a kırpılıyor ve sonsuza kadar 28'de
+    /// kalıyordu. Çıpa yenilemede DEĞİŞMİYOR; n. sınır her seferinde ondan
+    /// hesaplanıyor (31 Oca → 28 Şub → 31 Mar).
+    func readPeriodAnchor() -> Date?
+    @discardableResult func writePeriodAnchor(_ date: Date) -> Bool
 }
 
 // MARK: - Keychain Uygulaması
@@ -86,6 +117,7 @@ public final class KeychainQuotaStorage: QuotaStorage {
     // bakiyesi sanmak demekti. Eski kayıt varsa öksüz kalıyor, zararsız.
     private let bootstrapKey = "free_grant_issued_v2"
     private let periodKey = "quota_period_start_epoch"
+    private let anchorKey = "quota_period_anchor_epoch"
 
     public init(service: String = "com.auravoice.quota") {
         self.service = service
@@ -95,6 +127,7 @@ public final class KeychainQuotaStorage: QuotaStorage {
     private func planKey(_ lane: QuotaLane) -> String { "plan_minutes_\(lane.rawValue)_v2" }
     private func consumedKey(_ lane: QuotaLane) -> String { "consumed_seconds_\(lane.rawValue)_v2" }
     private func syncedKey(_ lane: QuotaLane) -> String { "synced_consumed_\(lane.rawValue)_v2" }
+    private func topUpKey(_ lane: QuotaLane) -> String { "topup_seconds_\(lane.rawValue)_v2" }
 
     public func readBalanceSeconds(_ lane: QuotaLane) -> Double? {
         readDouble(key: balanceKey(lane))
@@ -141,6 +174,26 @@ public final class KeychainQuotaStorage: QuotaStorage {
     @discardableResult
     public func writePeriodStart(_ date: Date) -> Bool {
         writeDouble(date.timeIntervalSince1970, key: periodKey)
+    }
+
+    public func readTopUpSeconds(_ lane: QuotaLane) -> Double? {
+        readDouble(key: topUpKey(lane))
+    }
+
+    @discardableResult
+    public func writeTopUpSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        let rounded = (max(0, seconds) * 1000).rounded() / 1000
+        return writeDouble(rounded, key: topUpKey(lane))
+    }
+
+    public func readPeriodAnchor() -> Date? {
+        guard let value = readDouble(key: anchorKey) else { return nil }
+        return Date(timeIntervalSince1970: value)
+    }
+
+    @discardableResult
+    public func writePeriodAnchor(_ date: Date) -> Bool {
+        writeDouble(date.timeIntervalSince1970, key: anchorKey)
     }
 
     public func isBootstrapped() -> Bool {
@@ -235,8 +288,10 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
     private var plans: [QuotaLane: Double]
     private var consumed: [QuotaLane: Double] = [:]
     private var syncedConsumed: [QuotaLane: Double] = [:]
+    private var topUps: [QuotaLane: Double]
     private var bootstrapped: Bool
     private var periodStart: Date?
+    private var periodAnchor: Date?
 
     public init(
         offlineSeconds: Double? = nil,
@@ -244,7 +299,10 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
         bootstrapped: Bool = false,
         periodStart: Date? = nil,
         offlinePlanMinutes: Double? = nil,
-        onlinePlanMinutes: Double? = nil
+        onlinePlanMinutes: Double? = nil,
+        offlineTopUpSeconds: Double? = nil,
+        onlineTopUpSeconds: Double? = nil,
+        periodAnchor: Date? = nil
     ) {
         // Sözlüğe `nil` atamak anahtarı SİLİYOR; "yazılmamış" ile "sıfır"
         // arasındaki fark böyle korunuyor. Kurulum (`bootstrapIfNeeded`)
@@ -259,8 +317,14 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
         plans[.online] = onlinePlanMinutes
         self.plans = plans
 
+        var topUps: [QuotaLane: Double] = [:]
+        topUps[.offline] = offlineTopUpSeconds
+        topUps[.online] = onlineTopUpSeconds
+        self.topUps = topUps
+
         self.bootstrapped = bootstrapped
         self.periodStart = periodStart
+        self.periodAnchor = periodAnchor
     }
 
     /// İki havuza da aynı değeri koyan kısayol — havuz ayrımını sınamayan
@@ -352,6 +416,30 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
         periodStart = date
         return true
     }
+
+    public func readTopUpSeconds(_ lane: QuotaLane) -> Double? {
+        lock.lock(); defer { lock.unlock() }
+        return topUps[lane]
+    }
+
+    @discardableResult
+    public func writeTopUpSeconds(_ seconds: Double, lane: QuotaLane) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        topUps[lane] = max(0, seconds)
+        return true
+    }
+
+    public func readPeriodAnchor() -> Date? {
+        lock.lock(); defer { lock.unlock() }
+        return periodAnchor
+    }
+
+    @discardableResult
+    public func writePeriodAnchor(_ date: Date) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        periodAnchor = date
+        return true
+    }
 }
 
 // MARK: - Sunucu durumu
@@ -359,7 +447,8 @@ public final class InMemoryQuotaStorage: QuotaStorage, @unchecked Sendable {
 /// Sunucunun bir havuz için söylediği son söz.
 public struct QuotaLaneState: Sendable, Equatable {
 
-    /// Sunucunun hesapladığı bakiye.
+    /// Sunucunun hesapladığı PLAN bakiyesi. Cihazdaki ek dakika (bilet) bu
+    /// sayının içinde değil ve `QuotaManager.apply` ona dokunmuyor.
     public let balanceSeconds: Double
     /// Sunucunun ALDIĞINI onayladığı tüketim sayacı değeri.
     ///
@@ -380,7 +469,7 @@ public struct QuotaServerState: Sendable, Equatable {
     public let offline: QuotaLaneState
     public let online: QuotaLaneState
     /// Dönem başlangıcı da sunucudan geliyor: cihaz saatine dayanan yerel
-    /// yenilemenin (bkz. `renewIfNeeded`) açığını kapatan şey bu.
+    /// yenilemenin açığını kapatan şey bu.
     public let periodStart: Date
 
     public init(offline: QuotaLaneState, online: QuotaLaneState, periodStart: Date) {
@@ -394,9 +483,32 @@ public struct QuotaServerState: Sendable, Equatable {
     }
 }
 
+/// Senkron isteğinde sunucuya GÖNDERİLEN sayaç değerleri.
+///
+/// `QuotaManager.apply` onaylanan sayacı buna kırpıyor. İstek yoldayken
+/// yapılan harcama bu değerlerin içinde değil; sunucu "şu kadarını aldım"
+/// derken kendisine gönderilenden fazlasını kastedemez.
+public struct QuotaReportedUsage: Sendable, Equatable {
+
+    public let offlineConsumedSeconds: Double
+    public let onlineConsumedSeconds: Double
+
+    public init(offlineConsumedSeconds: Double, onlineConsumedSeconds: Double) {
+        self.offlineConsumedSeconds = offlineConsumedSeconds
+        self.onlineConsumedSeconds = onlineConsumedSeconds
+    }
+
+    public subscript(lane: QuotaLane) -> Double {
+        lane == .online ? onlineConsumedSeconds : offlineConsumedSeconds
+    }
+}
+
 // MARK: - Yönetici
 
-public final class QuotaManager: Sendable {
+/// `@unchecked Sendable`: değiştirilebilir durumun tamamı DEPODA ve ona giden
+/// her oku-değiştir-yaz adımı `lock` altında. Sınıfın kendi alanlarının hepsi
+/// `let`; "unchecked" yalnızca kilit alanı için.
+public final class QuotaManager: @unchecked Sendable {
 
     public static let shared = QuotaManager(storage: KeychainQuotaStorage())
 
@@ -417,8 +529,25 @@ public final class QuotaManager: Sendable {
         }
     }
 
+    /// İki plan dakikası bu kadar yakınsa AYNI plan sayılıyor. Değerler
+    /// Keychain'e metin olarak yazılıp geri okunuyor; tam eşitlik aramak,
+    /// yuvarlama farkını plan değişimi sanmak olurdu.
+    private static let planTolerance: Double = 0.0001
+
     private let storage: any QuotaStorage
     private let calendar: Calendar
+
+    /// Bakiye "oku → hesapla → yaz" ile değişiyor ve üç ayrı bağlamdan
+    /// çağrılıyor: düşüm işleme yönlendiricisinin arka plan bağlamından,
+    /// yenileme ana aktördeki tazelemeden, `apply` senkron aktöründen.
+    /// Kilit olmadan uzun bir işlemenin bitişi ağın geri gelişiyle çakışınca
+    /// ya düşüm ya da sunucunun bakiyesi sessizce kayboluyordu.
+    ///
+    /// KURAL: kilidi yalnızca `public` yöntemler alır; adı `Locked` ile biten
+    /// yardımcılar kilidin ZATEN alındığını varsayar ve bir daha almaz.
+    /// `NSLock` yeniden girilemez: aynı iş parçacığında ikinci `lock()`
+    /// sonsuza kadar bekler.
+    private let lock = NSLock()
 
     public init(storage: any QuotaStorage, calendar: Calendar = .current) {
         self.storage = storage
@@ -427,10 +556,11 @@ public final class QuotaManager: Sendable {
 
     // MARK: Okuma
 
+    /// Havuzda kullanılabilir toplam: plan kovası + ek kova.
     public func getRemainingSeconds(_ lane: QuotaLane, now: Date = Date()) -> Double {
-        bootstrapIfNeeded(now: now)
-        renewIfNeeded(now: now)
-        return max(0, storage.readBalanceSeconds(lane) ?? 0)
+        lock.lock(); defer { lock.unlock() }
+        prepareLocked(now: now)
+        return planBalanceLocked(lane) + topUpLocked(lane)
     }
 
     public func getRemainingMinutes(_ lane: QuotaLane, now: Date = Date()) -> Double {
@@ -444,6 +574,11 @@ public final class QuotaManager: Sendable {
     /// Yürürlükteki planın o havuz için aylık dakikası. Plan yazılmamışsa ücretsiz plan.
     public func planMonthlyMinutes(_ lane: QuotaLane) -> Double {
         storage.readPlanMinutes(lane) ?? Self.freeMinutes(lane)
+    }
+
+    /// Ek kovada (biletle gelen, dönem sonunda yanmayan) kalan saniye.
+    public func topUpSeconds(_ lane: QuotaLane) -> Double {
+        max(0, storage.readTopUpSeconds(lane) ?? 0)
     }
 
     /// Bu havuzda şimdiye kadar harcanan toplam saniye. Geri gitmeyen sayaç.
@@ -475,35 +610,62 @@ public final class QuotaManager: Sendable {
     /// Senkron bunu sunucuya gönderiyor ki sunucu kendi dönemiyle çelişkiyi
     /// görebilsin. Kurulum yapılmamışsa `nil`.
     public func periodStart(now: Date = Date()) -> Date? {
-        bootstrapIfNeeded(now: now)
+        lock.lock(); defer { lock.unlock() }
+        bootstrapIfNeededLocked(now: now)
         guard let start = storage.readPeriodStart() else { return nil }
-        return Self.currentPeriodStart(anchor: start, now: now, calendar: calendar)
+        let anchor = periodAnchorLocked(fallback: start)
+        return Self.currentPeriodStart(anchor: anchor, now: now, calendar: calendar)
     }
 
     /// Bakiyenin bir sonraki yenileneceği an — paywall ve panel bunu gösteriyor.
     ///
     /// Havuz parametresi YOK: dönem ikisi için ortak. Havuz başına ayrı tarih
     /// olsaydı kullanıcı iki yenileme günü ezberlemek zorunda kalırdı.
+    ///
+    /// Yenilenen yalnızca PLAN kovası; ek kova bu tarihte değişmiyor.
     public func nextRenewalDate(now: Date = Date()) -> Date? {
-        bootstrapIfNeeded(now: now)
+        lock.lock(); defer { lock.unlock() }
+        bootstrapIfNeededLocked(now: now)
         guard let start = storage.readPeriodStart() else { return nil }
-        let current = Self.currentPeriodStart(anchor: start, now: now, calendar: calendar)
-        return calendar.date(byAdding: .month, value: 1, to: current)
+        let anchor = periodAnchorLocked(fallback: start)
+        return Self.nextPeriodStart(anchor: anchor, now: now, calendar: calendar)
     }
 
     // MARK: Yazma
 
     public func deductUsage(durationSeconds: Double, lane: QuotaLane, now: Date = Date()) throws {
-        let currentBalance = getRemainingSeconds(lane, now: now)
-        guard currentBalance >= durationSeconds else {
+        lock.lock(); defer { lock.unlock() }
+        prepareLocked(now: now)
+
+        let planBalance = planBalanceLocked(lane)
+        let topUp = topUpLocked(lane)
+        let available = planBalance + topUp
+        guard available >= durationSeconds else {
             throw AuraError.insufficientQuota(
                 requiredSeconds: durationSeconds,
-                availableSeconds: currentBalance,
+                availableSeconds: available,
                 lane: lane
             )
         }
-        guard storage.writeBalanceSeconds(currentBalance - durationSeconds, lane: lane) else {
+
+        // ÖNCE plan kovası, yetmezse ek kova. Plan dakikası dönem sonunda
+        // zaten yanacak; kalıcı olan ek dakikayı önce harcamak, kullanıcının
+        // biletle aldığını boşa yakmak olurdu.
+        let duration = max(0, durationSeconds)
+        let fromPlan = min(planBalance, duration)
+        let fromTopUp = max(0, duration - fromPlan)
+
+        guard storage.writeBalanceSeconds(planBalance - fromPlan, lane: lane) else {
             throw AuraError.quotaStorageUnavailable
+        }
+        if fromTopUp > 0 {
+            guard storage.writeTopUpSeconds(max(0, topUp - fromTopUp), lane: lane) else {
+                // İkinci kova yazılamadı: çağıran hata alacak ve sonucu
+                // kullanıcıya vermeyecek. Plan kovasındaki düşümü geri
+                // alıyoruz ki sonuçsuz kalan iş için dakika da gitmesin.
+                storage.writeBalanceSeconds(planBalance, lane: lane)
+                throw AuraError.quotaStorageUnavailable
+            }
         }
 
         // SIRA BİLİNÇLİ: önce bakiye, sonra sayaç.
@@ -513,39 +675,89 @@ public final class QuotaManager: Sendable {
         // olsaydı sayaç "harcandı" derken bakiye düşmemiş olurdu ve `guard`
         // hata fırlattığı için kullanıcı hem sonucunu hem dakikasını
         // kaybederdi. Depo arızalandığında kaybeden taraf biz olmalıyız.
-        bumpConsumed(durationSeconds, lane: lane)
+        bumpConsumedLocked(duration, lane: lane)
     }
 
     /// Sayacı yalnızca İLERİ taşır — tasarımı gereği geri gitmiyor.
-    private func bumpConsumed(_ seconds: Double, lane: QuotaLane) {
+    private func bumpConsumedLocked(_ seconds: Double, lane: QuotaLane) {
         guard seconds > 0 else { return }
         storage.writeConsumedSeconds(consumedTotalSeconds(lane) + seconds, lane: lane)
     }
 
-    /// Tek havuza dakika ekler — imzalı bilet ve mağaza doğrulaması bunu çağırıyor.
+    /// Tek havuzun EK kovasına dakika ekler — imzalı bilet bunu çağırıyor.
+    ///
+    /// Plan kovasına değil ek kovaya: plan kovası her dönem plan değerine
+    /// eşitleniyor ve oraya eklenen bilet dakikası ilk yenilemede silinirdi.
     @discardableResult
     public func addMinutes(_ minutes: Double, lane: QuotaLane, now: Date = Date()) -> Bool {
-        storage.writeBalanceSeconds(
-            getRemainingSeconds(lane, now: now) + (minutes * 60.0),
-            lane: lane
-        )
+        lock.lock(); defer { lock.unlock() }
+        prepareLocked(now: now)
+        return storage.writeTopUpSeconds(topUpLocked(lane) + (minutes * 60.0), lane: lane)
     }
 
-    /// Abonelik değiştiğinde iki havuzun planını ve dönemi birlikte yazar.
+    /// Abonelik değiştiğinde iki havuzun planını yazar.
     ///
-    /// Sıra önemli: plan → bakiye → dönem. Dönem en sonda, çünkü ondan önceki
-    /// bir yazma başarısız olursa dönem ilerlememeli; ilerleseydi kullanıcı o
-    /// ayı hiç almamış olurdu.
+    /// TEKRARLANABİLİR: plan dakikaları zaten bu değerlerdeyse HİÇBİR ŞEYE
+    /// dokunmaz. Eskiden her çağrı iki havuzu tam plana doldurup dönemi
+    /// bugüne taşıyordu; "Satın alımları geri yükle" de bunu çağırdığı için
+    /// dakikası biten abone düğmeye basarak sınırsız dolum alabiliyordu.
+    ///
+    /// Plan DEĞİŞTİYSE bakiye yeni plana eşitlenmiyor, iki plan arasındaki
+    /// FARK kadar oynuyor: bu dönem harcanan dakika yeni planda da harcanmış
+    /// sayılıyor. Yükseltme farkı ekliyor, ücretsize iniş aynı farkı geri
+    /// alıyor (sıfırın altına inmeden) — git-gel yaparak dakika kazanılamıyor.
+    /// Ek kova (bilet dakikası) plandan bağımsız; ona dokunulmuyor.
+    ///
+    /// Sıra: bakiye → plan → çıpa → dönem. Bakiye plandan ÖNCE, çünkü plan
+    /// yazılıp bakiye yazılamasaydı tekrar deneme "plan zaten bu" deyip farkı
+    /// hiç vermezdi; depo arızasında kaybeden kullanıcı olmamalı. Dönem en
+    /// sonda: ondan önceki bir yazma düşerse dönem ilerlememeli.
+    ///
+    /// - Parameter startsNewPeriod: `false` → dönem ve çıpa yerinde kalır.
+    ///   "Geri yükle" bunu kullanıyor: geri yüklenen abonelik zaten sürüyordu,
+    ///   mağaza bugün yeni bir fatura dönemi BAŞLATMADI; dönemi bugüne taşımak
+    ///   kullanıcının yenileme gününü sebepsiz kaydırırdı.
     @discardableResult
-    public func setPlan(offlineMinutes: Double, onlineMinutes: Double, now: Date = Date()) -> Bool {
+    public func setPlan(
+        offlineMinutes: Double,
+        onlineMinutes: Double,
+        startsNewPeriod: Bool = true,
+        now: Date = Date()
+    ) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        prepareLocked(now: now)
+
         // Sözlük değil DİZİ: sözlük üzerinde yineleme sırası belirsiz ve
         // yazma yarıda kaldığında hangi havuzun yazılmış olduğu çalıştırmadan
         // çalıştırmaya değişirdi.
-        let values: [(QuotaLane, Double)] = [(.offline, offlineMinutes), (.online, onlineMinutes)]
-        for (lane, minutes) in values {
-            guard storage.writePlanMinutes(minutes, lane: lane) else { return false }
-            guard storage.writeBalanceSeconds(max(0, minutes * 60), lane: lane) else { return false }
+        let requested: [(lane: QuotaLane, minutes: Double)] = [
+            (lane: .offline, minutes: max(0, offlineMinutes)),
+            (lane: .online, minutes: max(0, onlineMinutes))
+        ]
+
+        var changes: [(lane: QuotaLane, minutes: Double, deltaSeconds: Double)] = []
+        for item in requested {
+            let current = planMonthlyMinutes(item.lane)
+            if abs(current - item.minutes) > Self.planTolerance {
+                changes.append((
+                    lane: item.lane,
+                    minutes: item.minutes,
+                    deltaSeconds: (item.minutes - current) * 60
+                ))
+            }
         }
+        guard !changes.isEmpty else { return true }
+
+        for change in changes {
+            let balance = max(0, planBalanceLocked(change.lane) + change.deltaSeconds)
+            guard storage.writeBalanceSeconds(balance, lane: change.lane) else { return false }
+            guard storage.writePlanMinutes(change.minutes, lane: change.lane) else { return false }
+        }
+        guard startsNewPeriod else { return true }
+
+        // Dönem yeni planın başladığı güne taşınıyor: mağaza faturayı bu
+        // tarihten kesiyor, kullanıcının gördüğü yenileme günü de bu olmalı.
+        guard storage.writePeriodAnchor(now) else { return false }
         return storage.writePeriodStart(now)
     }
 
@@ -559,28 +771,49 @@ public final class QuotaManager: Sendable {
     ///
     /// Formül: `sunucununBakiyesi − (şimdikiSayaç − sunucununKabulEttiğiSayaç)`
     ///
+    /// Sunucunun bakiyesi PLAN kovasına yazılıyor; EK kovaya (bilet dakikası)
+    /// DOKUNULMUYOR. Senkron isteğinde bozdurulan biletler yok, yani sunucu
+    /// cihazdaki ek dakikayı bilmiyor; onun bakiyesini iki kovanın toplamı
+    /// sayıp yazmak, ilk senkronda bilet dakikasını silmek demekti.
+    ///
+    /// - Parameter reported: İstekte GÖNDERİLEN sayaçlar. Onaylanan değer buna
+    ///   kırpılıyor: sunucu, kendisine hiç gönderilmemiş tüketimi onaylayamaz.
+    ///   Kırpma şimdiki sayaca yapılsaydı, istek yoldayken yapılan harcama
+    ///   hatalı bir yanıtla "bildirildi" sayılır, hem bakiyeden düşmez hem de
+    ///   bir daha bildirilmezdi. `nil` → gönderilen bilinmiyor, tavan şimdiki
+    ///   sayaç.
+    ///
     /// DÖNEM olduğu gibi yazılmıyor, `now`a göre NORMALLEŞTİRİLİYOR. Sunucunun
     /// yolladığı tarih bir aydan eskiyse (abonelik çıpası göndermiş olabilir,
     /// ya da cihaz saati ileridedir) ham yazılan değer, hemen ardından çalışan
-    /// `renewIfNeeded`i tetikler ve az önce yazılan sunucu bakiyesi iki
+    /// yerel yenilemeyi tetikler ve az önce yazılan sunucu bakiyesi iki
     /// havuzda birden tam plana çevrilirdi — her senkron bedava bir aylık
-    /// dolum demek. Normalleştirilmiş değerde `current == start` olduğu için
-    /// yerel yenileme tetiklenmiyor.
+    /// dolum demek. Sunucunun ham tarihi ÇIPA olarak saklanıyor; sınırlar
+    /// ondan hesaplandığı için normalleştirilmiş değerde yerel yenileme
+    /// tetiklenmiyor.
     ///
     /// Dönem burada GERİYE de gidebilir ve bu bilinçli: sunucu konuştuğunda
     /// son söz onun. Saatini ileri alıp erken yenileme koparan cihazda harcama
     /// yine sayaca işliyor; bir sonraki senkronda sunucu o tüketimi görüp
     /// bakiyeyi buna göre yolluyor.
     @discardableResult
-    public func apply(_ state: QuotaServerState, now: Date = Date()) -> Bool {
+    public func apply(
+        _ state: QuotaServerState,
+        reported: QuotaReportedUsage? = nil,
+        now: Date = Date()
+    ) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+
         for lane in QuotaLane.allCases {
             let laneState = state[lane]
+            let consumed = consumedTotalSeconds(lane)
 
             // Sunucu gönderdiğimizden FAZLASINI onaylayamaz. Kırpılmasaydı,
             // hatalı bir sunucu yanıtı hiç bildirmediğimiz tüketimi
             // "bildirildi" sayar ve kaydımızdan silerdi.
-            let accepted = min(max(0, laneState.acceptedConsumedSeconds), consumedTotalSeconds(lane))
-            let sinceAccepted = max(0, consumedTotalSeconds(lane) - accepted)
+            let ceiling = min(consumed, max(0, reported?[lane] ?? consumed))
+            let accepted = min(max(0, laneState.acceptedConsumedSeconds), ceiling)
+            let sinceAccepted = max(0, consumed - accepted)
             let reconciled = max(0, laneState.balanceSeconds - sinceAccepted)
 
             guard storage.writePlanMinutes(laneState.planMinutes, lane: lane) else { return false }
@@ -589,27 +822,61 @@ public final class QuotaManager: Sendable {
         }
 
         // Dönem en sonda: önceki yazmalardan biri düşerse dönem ilerlemesin.
+        // Çıpa dönemden ÖNCE: çıpa yazılıp dönem yazılamazsa bir sonraki
+        // okumada yerel yenileme aynı sınıra kendisi varıyor; ters sırada
+        // eski çıpanın ızgarası yeni dönemin içine düşebilirdi.
         let normalized = Self.currentPeriodStart(anchor: state.periodStart, now: now, calendar: calendar)
+        guard storage.writePeriodAnchor(state.periodStart) else { return false }
         return storage.writePeriodStart(normalized)
+    }
+
+    // MARK: Kilit altındaki yardımcılar
+
+    /// Her okuma ve yazmadan önce: ilk kurulum, ardından gerekiyorsa yenileme.
+    private func prepareLocked(now: Date) {
+        bootstrapIfNeededLocked(now: now)
+        renewIfNeededLocked(now: now)
+    }
+
+    private func planBalanceLocked(_ lane: QuotaLane) -> Double {
+        max(0, storage.readBalanceSeconds(lane) ?? 0)
+    }
+
+    private func topUpLocked(_ lane: QuotaLane) -> Double {
+        max(0, storage.readTopUpSeconds(lane) ?? 0)
+    }
+
+    /// Dönem ızgarasının çıpası.
+    ///
+    /// Çıpa alanı sonradan eklendi; yazılmamışsa o anki dönem başlangıcı çıpa
+    /// sayılıyor ve kalıcılaştırılıyor ki bundan sonraki sınırlar hep aynı
+    /// tarihten hesaplansın. Yazma başarısız olursa değer yine dönüyor — bir
+    /// sonraki çağrı tekrar dener.
+    private func periodAnchorLocked(fallback start: Date) -> Date {
+        if let anchor = storage.readPeriodAnchor() { return anchor }
+        storage.writePeriodAnchor(start)
+        return start
     }
 
     // MARK: Aylık yenileme
 
-    /// Dönem dolduysa İKİ havuzu da kendi plan dakikasına eşitler.
+    /// Dönem dolduysa İKİ havuzun PLAN kovasını kendi plan dakikasına eşitler.
     ///
-    /// Uykuda kalan kullanıcı biriktiremez: kaç ay geçmiş olursa olsun bakiye
-    /// TEK dönemlik değere çekilir ve dönem başlangıcı bugüne en yakın sınıra
-    /// taşınır.
+    /// Uykuda kalan kullanıcı biriktiremez: kaç ay geçmiş olursa olsun plan
+    /// kovası TEK dönemlik değere çekilir ve dönem başlangıcı bugüne en yakın
+    /// sınıra taşınır. EK kovaya dokunulmaz: bilet dakikası aylık değil,
+    /// harcanana kadar kullanıcının.
     ///
     /// Bilinen sınır: cihaz saatini ileri alan kullanıcı erken yenileme
     /// alabilir. Bunun gerçek savunması sunucu tarafı (imzalı dakika bileti,
     /// `SecureTicketStore`); cihazda güvenilir bir saat kaynağı yok. Saati
     /// geriye almak ise işe yaramıyor — dönem başlangıcı YEREL yenilemede asla
     /// geri gitmiyor. Onu geri çekebilen tek şey sunucu senkronu (`apply`).
-    private func renewIfNeeded(now: Date) {
+    private func renewIfNeededLocked(now: Date) {
         guard let start = storage.readPeriodStart() else { return }
 
-        let current = Self.currentPeriodStart(anchor: start, now: now, calendar: calendar)
+        let anchor = periodAnchorLocked(fallback: start)
+        let current = Self.currentPeriodStart(anchor: anchor, now: now, calendar: calendar)
         guard current > start else { return }
 
         // Önce iki bakiye, sonra dönem. Ters sırada olsaydı bakiye yazımı
@@ -619,20 +886,50 @@ public final class QuotaManager: Sendable {
         for lane in QuotaLane.allCases {
             guard storage.writeBalanceSeconds(planMonthlyMinutes(lane) * 60, lane: lane) else { return }
         }
+        // ÇIPA yazılmıyor: sınırlar hep ilk tarihten hesaplanmalı (bkz. `periodIndex`).
         storage.writePeriodStart(current)
     }
 
-    /// `anchor`'dan başlayarak `now`u geçmeyen en son ay sınırı.
-    static func currentPeriodStart(anchor: Date, now: Date, calendar: Calendar) -> Date {
-        guard now > anchor else { return anchor }
+    /// `anchor`dan `now`a kadar TAMAMLANMIŞ ay sayısı.
+    ///
+    /// Sınırlar adım adım (önceki sınır + 1 ay) değil, her seferinde ÇIPADAN
+    /// hesaplanıyor. Adım adım gidildiğinde 31 Ocak + 1 ay = 28 Şubat oluyor,
+    /// sonraki adım 28 Şubat'tan sürüyor ve dönem günü kalıcı olarak 28'e
+    /// iniyordu. Çıpadan hesaplanınca 31 Ocak + 2 ay = 31 Mart.
+    static func periodIndex(anchor: Date, now: Date, calendar: Calendar) -> Int {
+        guard now > anchor else { return 0 }
 
-        var current = anchor
-        // Ay uzunlukları eşit olmadığı için sabit 30 gün eklenemiyor; takvim
-        // ayı kullanıcının beklediği davranış.
-        while let next = calendar.date(byAdding: .month, value: 1, to: current), next <= now {
-            current = next
+        // Takvimin kendi ay farkı yalnızca BAŞLANGIÇ tahmini: yıllardır kurulu
+        // bir cihazda her okumada ay ay yürümemek için. Tahmin bir eksik ya da
+        // bir fazla çıkarsa aşağıdaki iki döngü onu düzeltiyor; doğruluk
+        // tahmine değil döngülere dayanıyor.
+        var months = max(0, calendar.dateComponents([.month], from: anchor, to: now).month ?? 0)
+
+        while months > 0,
+              let candidate = calendar.date(byAdding: .month, value: months, to: anchor),
+              candidate > now {
+            months -= 1
         }
-        return current
+        while let next = calendar.date(byAdding: .month, value: months + 1, to: anchor), next <= now {
+            months += 1
+        }
+        return months
+    }
+
+    /// `anchor`'dan başlayarak `now`u geçmeyen en son ay sınırı.
+    ///
+    /// Ay uzunlukları eşit olmadığı için sabit 30 gün eklenemiyor; takvim
+    /// ayı kullanıcının beklediği davranış.
+    static func currentPeriodStart(anchor: Date, now: Date, calendar: Calendar) -> Date {
+        let months = periodIndex(anchor: anchor, now: now, calendar: calendar)
+        guard months > 0 else { return anchor }
+        return calendar.date(byAdding: .month, value: months, to: anchor) ?? anchor
+    }
+
+    /// `now`dan SONRAKİ ilk ay sınırı — o da çıpadan hesaplanıyor.
+    static func nextPeriodStart(anchor: Date, now: Date, calendar: Calendar) -> Date? {
+        let months = periodIndex(anchor: anchor, now: now, calendar: calendar)
+        return calendar.date(byAdding: .month, value: months + 1, to: anchor)
     }
 
     // MARK: Kurulum
@@ -643,12 +940,13 @@ public final class QuotaManager: Sendable {
     /// Tersi olsaydı (eski hali) Keychain yazımı başarısız olan bir cihazda
     /// hediye bir daha asla verilmezdi — cihaz ilk kilit açılmadan arka planda
     /// başlatıldığında bu gerçekten olabiliyor.
-    private func bootstrapIfNeeded(now: Date) {
+    private func bootstrapIfNeededLocked(now: Date) {
         guard !storage.isBootstrapped() else { return }
 
         for lane in QuotaLane.allCases where storage.readBalanceSeconds(lane) == nil {
             guard storage.writeBalanceSeconds(Self.freeMinutes(lane) * 60, lane: lane) else { return }
         }
+        guard storage.writePeriodAnchor(now) else { return }
         guard storage.writePeriodStart(now) else { return }
         storage.markBootstrapped()
     }

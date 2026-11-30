@@ -58,3 +58,80 @@ public enum AudioWaveformProcessor {
         Array(repeating: silenceFloor, count: max(1, resolution))
     }
 }
+
+// MARK: - Kaydın tamamının özeti
+
+/// Kayıt boyunca biriken, sabit bellekli dalga formu özeti.
+///
+/// Not kartındaki önizleme eskiden canlı pencereden (56 örnek × 40 ms ≈ 2 sn)
+/// üretiliyordu: 40 dakikalık toplantının kartı son iki saniyenin şeklini
+/// taşıyor, duraklatılmışken bitirilen kayıt dümdüz çıkıyor ve bütün kartlar
+/// birbirine benziyordu. Önizlemenin var olma sebebi kayıtları şeklinden
+/// ayırt etmek; bunun için kaydın TAMAMI gerekiyor.
+///
+/// Bellek sabit: kova sayısı `capacity`ye ulaşınca komşu kovalar tepe değeri
+/// korunarak ikişer ikişer birleştiriliyor ve bundan sonra her kova iki kat
+/// örnek topluyor. Saatlerce süren kayıtta da dizi `capacity`yi aşmıyor.
+public struct WaveformOverview: Sendable, Equatable {
+
+    /// Dizinin ulaşabileceği en büyük kova sayısı (her zaman çift, en az 2).
+    public let capacity: Int
+    /// Kapanmış kovalar; her biri `samplesPerBucket` örneğin tepe değeri.
+    public private(set) var buckets: [Float] = []
+    /// Bir kovanın kaç örnek topladığı. Her birleştirmede ikiye katlanır.
+    public private(set) var samplesPerBucket = 1
+
+    private var pendingPeak: Float = 0
+    private var pendingCount = 0
+
+    public init(capacity: Int = 192) {
+        // Tek sayıda kova ikişerli birleştirmede sonuncuyu açıkta bırakırdı.
+        let even = capacity - (capacity % 2)
+        self.capacity = max(2, even)
+    }
+
+    /// Henüz hiç örnek almadı mı.
+    public var isEmpty: Bool { buckets.isEmpty && pendingCount == 0 }
+
+    /// Yeni bir seviye (0...1) ekler.
+    public mutating func append(_ level: Float) {
+        let clamped = min(1, max(0, level))
+        pendingPeak = max(pendingPeak, clamped)
+        pendingCount += 1
+        guard pendingCount >= samplesPerBucket else { return }
+
+        buckets.append(pendingPeak)
+        pendingPeak = 0
+        pendingCount = 0
+
+        if buckets.count >= capacity { halve() }
+    }
+
+    /// Kaydın tamamını `count` çubuğa indirger (soldan sağa: baş → son).
+    ///
+    /// Yarım kalan son kova da katılıyor: aksi halde kaydın son saniyeleri
+    /// birleştirme büyüdükçe önizlemeden düşerdi.
+    public func preview(count: Int) -> [Float] {
+        var values = buckets
+        if pendingCount > 0 { values.append(pendingPeak) }
+        return AudioWaveformProcessor.downsample(values, to: count)
+            .map { max(AudioWaveformProcessor.silenceFloor, $0) }
+    }
+
+    /// Komşu kovaları tepe değerini koruyarak birleştirir.
+    ///
+    /// Ortalama DEĞİL en yüksek değer: `downsample` ile aynı gerekçe —
+    /// ortalama konuşma tepelerini siler.
+    private mutating func halve() {
+        var merged: [Float] = []
+        merged.reserveCapacity(buckets.count / 2 + 1)
+        var index = 0
+        while index + 1 < buckets.count {
+            merged.append(max(buckets[index], buckets[index + 1]))
+            index += 2
+        }
+        if index < buckets.count { merged.append(buckets[index]) }
+        buckets = merged
+        samplesPerBucket *= 2
+    }
+}

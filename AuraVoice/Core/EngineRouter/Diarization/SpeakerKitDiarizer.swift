@@ -91,12 +91,58 @@ public actor SpeakerKitDiarizer: SpeakerDiarizer {
 
     // MARK: - Model
 
+    /// SpeakerKit'e verilecek model konumu ve ağ izni.
+    ///
+    /// Paket tipinden (`PyannoteConfig`) ayrı bir değer çünkü kurulum ile
+    /// işleme arasındaki TEK fark burada ve o fark iki yönde de hata
+    /// üretmişti; değer olarak durunca paket içe aktarılmadan sınanabiliyor.
+    struct ModelSource: Sendable, Equatable {
+        /// Hugging Face anlık görüntüsünün ineceği kök. Paket depoyu bunun
+        /// altına kendi şemasıyla (`models/<depo>`) yerleştiriyor ve aynı
+        /// kökten geri buluyor; yani hiçbir mutlak yol saklamıyoruz ve
+        /// kapsayıcı yolu değişse de model bulunuyor.
+        let downloadBase: String
+        /// Diskte yoksa ağdan indirilsin mi.
+        let allowsDownload: Bool
+        /// Kurucu dönmeden model belleğe alınsın mı.
+        let loadsImmediately: Bool
+    }
+
+    /// - Parameter installing: `true` kurulum, `false` kayıt işleme.
+    ///
+    /// KURULUMDA indirme açık ve model hemen yükleniyor: kurucu başarıyla
+    /// dönüyorsa ağırlıklar hem inmiş hem açılabiliyor demektir.
+    /// İŞLEMEDE indirme KAPALI: paket diskte bulamazsa hata veriyor, ağa
+    /// çıkmıyor — "ses cihazdan çıkmaz, uçakta çalışır" sözü kayıt sırasında
+    /// sessiz bir indirmeyle delinmemeli.
+    static func modelSource(
+        installing: Bool,
+        folder: URL = OfflineModelManager.diarizationFolder
+    ) -> ModelSource {
+        ModelSource(
+            downloadBase: folder.path,
+            allowsDownload: installing,
+            loadsImmediately: installing
+        )
+    }
+
+    /// `modelFolder` BİLEREK verilmiyor. O parametre verildiğinde paket
+    /// "modeller zaten orada" kabul edip indirmeyi tümüyle atlıyor
+    /// (argmax-oss-swift v0.18.0, PyannoteModelManager.swift `resolveModels`).
+    /// Eski kurulum tam bunu yapıyordu: boş klasörü gösteriyor, hiçbir şey
+    /// inmiyor ve her deneme "ağırlıklar eksik indi" ile bitiyordu.
+    private static func makeConfig(_ source: ModelSource) -> PyannoteConfig {
+        PyannoteConfig(
+            downloadBase: source.downloadBase,
+            download: source.allowsDownload,
+            load: source.loadsImmediately
+        )
+    }
+
     private func loadedEngine() async throws -> SpeakerKit {
         if let engine { return engine }
         do {
-            let config = PyannoteConfig(
-                modelFolder: OfflineModelManager.diarizationFolder.path
-            )
+            let config = Self.makeConfig(Self.modelSource(installing: false))
             let engine = try await SpeakerKit(config)
             self.engine = engine
             return engine
@@ -112,21 +158,34 @@ public actor SpeakerKitDiarizer: SpeakerDiarizer {
 
     /// Ayrıştırma modelini indirir ve kurulumu kaydeder.
     ///
-    /// SpeakerKit, `modelFolder` verilen bir yapılandırmayla ilk kez
-    /// kurulduğunda modeli kendisi indirir; ayrı bir indirme API'si yok.
-    /// Bu yüzden kurulum = motoru bir kez ayağa kaldırmak.
+    /// SpeakerKit'in ayrı bir indirme API'si yok; `download: true` ile
+    /// kurulan motor modeli `downloadBase` altına kendisi indiriyor. Bu
+    /// yüzden kurulum = motoru bir kez, indirme izniyle ayağa kaldırmak.
+    ///
+    /// DOĞRULANMADI: paket kaynağı (v0.18.0) okunarak yazıldı; gerçek bir
+    /// indirme ne simülatörde ne cihazda koşturuldu.
     public func install(progress: DiarizationProgress? = nil) async throws {
         progress?(0.05)
+        let wasInstalled = OfflineModelManager.isDiarizationInstalled()
         do {
             try FileManager.default.createDirectory(
                 at: OfflineModelManager.diarizationFolder,
                 withIntermediateDirectories: true
             )
-            let config = PyannoteConfig(modelFolder: OfflineModelManager.diarizationFolder.path)
-            let engine = try await SpeakerKit(config)
-            self.engine = engine
+            // Motor SAKLANMIYOR: bu örnek indirme izniyle kuruldu. İşleme
+            // için kullanılırsa eksik bir dosyayı kayıt sırasında ağdan
+            // çekmeye kalkardı; `loadedEngine` kendi izinsiz örneğini kuruyor.
+            _ = try await SpeakerKit(Self.makeConfig(Self.modelSource(installing: true)))
         } catch {
-            if error is CancellationError { throw error }
+            // Yarım kalan dosyalar BURADA siliniyor. Paket "klasör boş değil"i
+            // "model indirilmiş" sayıyor; yarım bir klasör kalırsa sonraki
+            // deneme hiç indirmeden yüklemeye geçer ve sonsuza kadar patlardı.
+            // Çalışan bir kuruluma dokunmuyoruz: oradaki hata geçici olabilir.
+            if !wasInstalled {
+                try? await OfflineModelManager.shared.removeDiarization()
+            }
+            // İptal kullanıcının kararı; sarmalanırsa satırda kalıcı bir hata kalıyor.
+            if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw AuraError.engineFailure(String(localized: "Ayrıştırma modeli indirilemedi: \(error.localizedDescription)"))
         }
         guard await OfflineModelManager.shared.markDiarizationInstalled() else {

@@ -109,6 +109,9 @@ public struct CloudLLMClient: Sendable {
     private let model: AnthropicModel
     private let effort: AnthropicEffort
     private let maxTokens: Int
+    /// Yeniden denemeler arasındaki bekleme; testler anında dönen bir
+    /// kapanış veriyor.
+    private let retrySleep: CloudHTTP.Sleeper
 
     public init(
         builder: CloudRequestBuilder,
@@ -116,26 +119,46 @@ public struct CloudLLMClient: Sendable {
         effort: AnthropicEffort = .medium,
         // Akış kullanmadığımız için ~16K üstü HTTP zaman aşımı riski taşır.
         maxTokens: Int = 16_000,
-        session: URLSession = .shared
+        session: URLSession = .shared,
+        retrySleep: @escaping CloudHTTP.Sleeper = CloudHTTP.defaultSleep
     ) {
         self.builder = builder
         self.model = model
         self.effort = effort
         self.maxTokens = maxTokens
         self.session = session
+        self.retrySleep = retrySleep
     }
 
     public var isConfigured: Bool {
         builder.hasCredentials(for: .anthropic)
     }
 
+    /// Özet jeton sınırında kesildiğinde özetin sonuna yazılan not.
+    ///
+    /// ARAYÜZ dilinde, deşifrenin dilinde değil: "Not" bölümü uygulamanın
+    /// kullanıcıya söylediği şey ve başlığı da arayüz dilinde. Eskiden
+    /// deşifre dilindeki `SummaryLanguage.truncationNotice` kullanılıyordu;
+    /// o metin `_( … )_` sarmalıyla geliyor ve `SummaryDocument` onu hiçbir
+    /// görünümün çizmediği `meta` alanına atıyordu — kesilmiş özet ekranda
+    /// tam gibi görünüyordu.
+    ///
+    /// Hesaplanan özellik: dil değişikliği yansısın.
+    static var truncationNote: String {
+        String(localized: "Özet jeton sınırına takıldı ve kısaltıldı.")
+    }
+
     // MARK: Özetleme
 
+    /// - Parameter jobID: Kaydın bulut işi kimliği; proxy rotasında deşifre
+    ///   istekleriyle AYNI kimlik gider ki sunucu özeti o işe bağlayabilsin
+    ///   (sözleşme §2.2). `nil` ise başlık eklenmez.
     public func summarize(
         transcript: String,
         template: SummaryTemplate,
         language: String,
-        durationSeconds: Double
+        durationSeconds: Double,
+        jobID: String? = nil
     ) async throws -> String {
 
         let trimmed = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -143,8 +166,8 @@ public struct CloudLLMClient: Sendable {
             throw AuraError.engineFailure(String(localized: "Özetlenecek transkript boş."))
         }
 
-        // Dil bir kere çözülüyor ve hem isteme hem de sondaki
-        // uyarıya aynı kaynaktan gidiyor.
+        // Dil bir kere çözülüyor; sistem istemi de kullanıcı istemi de aynı
+        // kaynaktan besleniyor.
         let target = SummaryLanguage(code: language)
 
         let request = MessagesRequest(
@@ -170,10 +193,16 @@ public struct CloudLLMClient: Sendable {
         let urlRequest = try builder.makeRequest(
             provider: .anthropic,
             path: "v1/messages",
-            body: body
+            body: body,
+            job: jobID.map { CloudJobTag.summary(jobID: $0) }
         )
 
-        let data = try await CloudHTTP.perform(urlRequest, session: session, provider: "Anthropic")
+        let data = try await CloudHTTP.perform(
+            urlRequest,
+            session: session,
+            provider: "Anthropic",
+            sleep: retrySleep
+        )
         let decoded: MessagesResponse
         do {
             decoded = try JSONDecoder().decode(MessagesResponse.self, from: data)
@@ -200,8 +229,9 @@ public struct CloudLLMClient: Sendable {
 
         if decoded.stop_reason == "max_tokens" {
             // Kesilen özeti atmak yerine uyarı ekliyoruz; kullanıcı en azından
-            // elde edilen kısmı görsün.
-            return text + "\n\n" + target.truncationNotice
+            // elde edilen kısmı görsün. Uyarı gerçek bir "Not" bölümü:
+            // meta satırı olsaydı ekranda hiç görünmezdi.
+            return SummaryEngineNote.appending(Self.truncationNote, to: text)
         }
         return text
     }

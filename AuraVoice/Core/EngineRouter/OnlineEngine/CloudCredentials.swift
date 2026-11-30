@@ -13,13 +13,22 @@
 //  kotamızı tamamen atlayıp doğrudan sağlayıcıya gidebilir — yani ürünün
 //  gelir modeli çöker.
 //
-//  Bu yüzden iki mod destekleniyor:
+//  Bu yüzden iki rota var, ama ÜRÜN rotası tek:
 //
-//   1. `.proxy` (VARSAYILAN, üretim) — istek AuraVoice arka ucuna gider;
-//      anahtarlar orada durur, kota orada doğrulanır. Cihazda sır yok.
-//   2. `.userProvidedKey` (BYOK) — kullanıcı kendi anahtarını girer, kendi
-//      hesabından öder. Anahtar yalnızca o kullanıcının Keychain'inde.
-//      Güçlü kullanıcılar ve geliştirme için.
+//   1. `.proxy` (üretim) — istek AuraVoice arka ucuna gider; anahtarlar
+//      orada durur, kota orada doğrulanır. Cihazda sır yok.
+//   2. `.userProvidedKey` — anahtar Keychain'den okunur ve istek doğrudan
+//      sağlayıcıya gider. YALNIZ test ve geliştirme rotası: uygulamada bu
+//      anahtarı girecek bir arayüz YOK ve bilinçli olarak yok (bireysel
+//      kullanıcıda "kendi anahtarını getir" kurgusu yok, kurumsal anahtar
+//      da sunucuda saklanıyor — bkz. `EnterpriseCredentials.swift`).
+//      Eskiden burada "güçlü kullanıcılar için" yazıyordu; öyle bir yüzey
+//      hiç olmadı.
+//
+//  Sonuç: `AuraCloudProxyBaseURL` tanımlı olmadığı sürece rota
+//  `.userProvidedKey`, depo boş ve bulut modu KULLANILAMAZ. Bunu kaydın
+//  SONUNDA değil başında söyleyebilmek için `CloudRequestBuilder.isCloudReady`
+//  var.
 //
 
 import Foundation
@@ -49,8 +58,41 @@ public enum CloudProvider: String, Sendable, CaseIterable {
 public enum CloudRoute: Sendable, Equatable {
     /// Üretim yolu: anahtarlar sunucuda, kota sunucuda doğrulanır.
     case proxy(baseURL: URL)
-    /// Kullanıcının kendi anahtarı; Keychain'de saklanır.
+    /// Anahtar Keychain'den okunur, istek doğrudan sağlayıcıya gider.
+    /// Yalnız test/geliştirme rotası; anahtarı girecek arayüz yok.
     case userProvidedKey
+}
+
+// MARK: - İş etiketi
+
+/// Bir kaydın bulut işi içindeki TEK isteğin kimliği (sözleşme §2.2).
+///
+/// Sunucu bununla iki şeyi yapabiliyor: yeniden denenen isteği yenisinden
+/// ayırmak (`jobID` + `part` aynıysa aynı iş) ve parçalı bir kaydı parça
+/// parça değil İŞ olarak ölçmek. Kimlik olmadan ikisi de mümkün değildi —
+/// zaman aşımına uğrayan 25 MB'lık bir yükleme sunucuda bitmiş olabilir ve
+/// tekrarı ikinci kez ölçülürdü.
+public struct CloudJobTag: Sendable, Equatable {
+
+    /// Kayıt başına bir kez üretilen kimlik; tüm ses parçaları ve özet isteği
+    /// için ortak.
+    public let jobID: String
+    /// Ses parçası için "2/5", özet isteği için "summary".
+    public let part: String
+
+    public init(jobID: String, part: String) {
+        self.jobID = jobID
+        self.part = part
+    }
+
+    /// `index` SIFIRDAN başlar; başlıkta insan okur biçimde 1'den yazılır.
+    public static func audioPart(jobID: String, index: Int, count: Int) -> CloudJobTag {
+        CloudJobTag(jobID: jobID, part: "\(index + 1)/\(max(1, count))")
+    }
+
+    public static func summary(jobID: String) -> CloudJobTag {
+        CloudJobTag(jobID: jobID, part: "summary")
+    }
 }
 
 // MARK: - Anahtar Deposu
@@ -186,12 +228,16 @@ public struct CloudRequestBuilder: Sendable {
         self.store = store
     }
 
+    /// Anthropic API sürümü. Proxy rotasında da gönderiliyor (aşağıya bak).
+    static let anthropicVersion = "2023-06-01"
+
     public func makeRequest(
         provider: CloudProvider,
         path: String,
         body: Data?,
         extraHeaders: [String: String] = [:],
-        method: String = "POST"
+        method: String = "POST",
+        job: CloudJobTag? = nil
     ) throws -> URLRequest {
 
         let url: URL
@@ -202,24 +248,42 @@ public struct CloudRequestBuilder: Sendable {
 
         switch route {
         case let .proxy(baseURL):
-            url = baseURL
-                .appendingPathComponent(provider.proxyPathPrefix)
-                .appendingPathComponent(path)
-            guard let token = store.sessionToken() else {
+            url = Self.url(base: baseURL, appending: [provider.proxyPathPrefix, path])
+            // Boş jeton da eksik sayılıyor: "Bearer " ile giden istek
+            // sunucudan 401 alır ve kullanıcı "oturumun düşmüş olabilir"
+            // görürdü — oysa hiç oturum yoktu.
+            guard let token = store.sessionToken(), !token.isEmpty else {
                 throw AuraError.cloudCredentialsMissing(provider: provider.rawValue)
             }
             // Anahtar değil, kullanıcı oturum jetonu. Kota sunucuda düşülür.
             headers["Authorization"] = "Bearer \(token)"
 
+            // `anthropic-version` proxy rotasında da gidiyor. API biçimini
+            // bilen taraf istemci: gövdeyi bu sürüme göre kuran o. Sunucu
+            // yalnızca kimliği değiştiriyor (`Authorization`ı silip
+            // `x-api-key` koyuyor); sürümü de ona bıraksaydık gövde ile sürüm
+            // iki ayrı yerde yaşar ve sessizce ayrışırdı.
+            if provider == .anthropic {
+                headers["anthropic-version"] = Self.anthropicVersion
+            }
+
+            // İş başlıkları YALNIZ proxy rotasında: bunlar AuraVoice
+            // sunucusuna yazılmış notlar, üçüncü taraf sağlayıcıya
+            // gönderilecek şeyler değil.
+            if let job {
+                headers[CloudHTTP.jobIDHeader] = job.jobID
+                headers[CloudHTTP.partHeader] = job.part
+            }
+
         case .userProvidedKey:
-            url = provider.directBaseURL.appendingPathComponent(path)
-            guard let key = store.key(for: provider) else {
+            url = Self.url(base: provider.directBaseURL, appending: [path])
+            guard let key = store.key(for: provider), !key.isEmpty else {
                 throw AuraError.cloudCredentialsMissing(provider: provider.rawValue)
             }
             switch provider {
             case .anthropic:
                 headers["x-api-key"] = key
-                headers["anthropic-version"] = "2023-06-01"
+                headers["anthropic-version"] = Self.anthropicVersion
             case .groq:
                 headers["Authorization"] = "Bearer \(key)"
             }
@@ -235,10 +299,55 @@ public struct CloudRequestBuilder: Sendable {
         return request
     }
 
-    public func hasCredentials(for provider: CloudProvider) -> Bool {
-        switch route {
-        case .proxy:          return store.sessionToken() != nil
-        case .userProvidedKey: return store.key(for: provider) != nil
+    /// Taban adresin sonuna yol parçalarını TEK eğik çizgiyle ekler.
+    ///
+    /// Eskiden `appendingPathComponent` zinciri kullanılıyordu ve proxy öneki
+    /// baştaki eğik çizgiyle ("/v1/proxy/groq") veriliyordu. Taban adres "/"
+    /// ile bittiğinde ya da kendi alt yolu olduğunda sonucun çift eğik çizgi
+    /// içerip içermediği Foundation sürümüne bağlıydı — ve sözleşmenin en
+    /// merkezi satırı (`{taban}/v1/proxy/groq/v1/audio/transcriptions`) buna
+    /// dayanıyordu. Parçalar burada açıkça bölünüp yeniden birleştiriliyor;
+    /// sonuç girdinin yazımından bağımsız.
+    static func url(base: URL, appending parts: [String]) -> URL {
+        // Bileşenlere ayrılamayan bir taban adres beklenmiyor; yine de
+        // çökmek yerine eski davranışa düşüyoruz.
+        let fallback = parts.reduce(base) { $0.appendingPathComponent($1) }
+
+        guard var components = URLComponents(url: base, resolvingAgainstBaseURL: false) else {
+            return fallback
         }
+
+        var segments: [String] = []
+        for piece in [components.path] + parts {
+            // Boş alt diziler atılıyor: "//" ve baştaki/sondaki "/" kaybolur.
+            for segment in piece.split(whereSeparator: { $0 == "/" }) {
+                segments.append(String(segment))
+            }
+        }
+        components.path = "/" + segments.joined(separator: "/")
+        return components.url ?? fallback
+    }
+
+    public func hasCredentials(for provider: CloudProvider) -> Bool {
+        // `makeRequest` ile AYNI kural (boş değer de eksik): ikisi ayrışırsa
+        // "hazır" görünen bir rota ilk istekte `cloudCredentialsMissing`
+        // fırlatırdı.
+        switch route {
+        case .proxy:
+            return !(store.sessionToken() ?? "").isEmpty
+        case .userProvidedKey:
+            return !(store.key(for: provider) ?? "").isEmpty
+        }
+    }
+
+    /// Bulut boru hattının İKİ ayağı da (deşifre + özetleme) kimliğe sahip mi.
+    ///
+    /// Bulut modunun "seçilebilir / kayda başlanabilir" olup olmadığının TEK
+    /// kaynağı bu olmalı. Eskiden Dashboard yalnızca ağa bakıyordu: kullanıcı
+    /// Online kartını seçip 45 dakika kaydediyor, işleme kesin olarak
+    /// `cloudCredentialsMissing` ile düşüyordu. Kodun kendi ilkesi "hazırlık
+    /// kaydın başında denetlenir" ve bulut için uygulanmamıştı.
+    public var isCloudReady: Bool {
+        CloudProvider.allCases.allSatisfy { hasCredentials(for: $0) }
     }
 }
