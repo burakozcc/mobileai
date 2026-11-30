@@ -266,7 +266,9 @@ public actor QuotaSyncService {
             return .failed("Senkron isteği hazırlanamadı.")
         }
 
-        var request = URLRequest(url: baseURL.appendingPathComponent("v1/quota/sync"))
+        // Sağlayıcı geçişi ve kurumsal uç noktalarla AYNI birleştirici: taban
+        // adres "/" ile bitse ya da alt yolu olsa da sonuç tek eğik çizgili.
+        var request = URLRequest(url: CloudRequestBuilder.url(base: baseURL, appending: ["v1/quota/sync"]))
         request.httpMethod = "POST"
         request.httpBody = encoded
         request.timeoutInterval = 30

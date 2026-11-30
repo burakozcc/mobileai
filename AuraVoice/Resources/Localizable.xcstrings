@@ -3559,6 +3559,60 @@
         }
       }
     },
+    "AuraVoice'u açar ve kayıt ekranını hazırlar.": {
+      "comment": "Widget düğmesi intent'inin açıklaması; intent artık uygulama hedefinde de derleniyor (widget kataloğundaki çeviriyle aynı).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يفتح AuraVoice ويجهّز شاشة التسجيل."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AuraVoice খোলে এবং রেকর্ডিং স্ক্রিন প্রস্তুত করে।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Opens AuraVoice and gets the recording screen ready."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Abre AuraVoice y prepara la pantalla de grabación."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ouvre AuraVoice et prépare l’écran d’enregistrement."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AuraVoice खोलता है और रिकॉर्डिंग स्क्रीन तैयार करता है।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "AuraVoice'u açar ve kayıt ekranını hazırlar."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "打开 AuraVoice 并准备好录音界面。"
+          }
+        }
+      }
+    },
     "Ayarlar": {
       "comment": "Ekranın gezinme başlığı (.navigationTitle)",
       "extractionState": "manual",
@@ -11871,6 +11925,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "删除录音并退出"
+          }
+        }
+      }
+    },
+    "Kaydı tamamen cihaz içinde işlenecek şekilde başlatır.": {
+      "comment": "Kontrol Merkezi intent'inin açıklaması; intent artık uygulama hedefinde de derleniyor (widget kataloğundaki çeviriyle aynı).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "يبدأ التسجيل بحيث تتم معالجته بالكامل على الجهاز."
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "এমনভাবে রেকর্ডিং শুরু করে যাতে সবকিছু সম্পূর্ণ ডিভাইসেই প্রসেস হয়।"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Starts a recording that is processed entirely on device."
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inicia una grabación que se procesa por completo en el dispositivo."
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Démarre un enregistrement traité entièrement sur l’appareil."
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "रिकॉर्डिंग शुरू करता है, जिसकी प्रोसेसिंग पूरी तरह डिवाइस पर ही होती है।"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Kaydı tamamen cihaz içinde işlenecek şekilde başlatır."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "开始录音，音频将完全在设备端处理。"
           }
         }
       }

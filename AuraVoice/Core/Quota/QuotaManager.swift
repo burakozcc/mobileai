@@ -28,6 +28,11 @@
 //  önce plan kovasından yapılıyor: o zaten dönem sonunda yanacak, kalıcı olan
 //  ek dakika en son harcanmalı.
 //
+//  AYNI KAYIT İKİ KEZ FATURALANMIYOR: `deductUsageOnce` faturalanan kaydın
+//  anahtarını sınırlı bir Keychain defterine yazıyor (`BilledNoteLedger.swift`).
+//  Sonuç üretilip not kalıcılaşmadan uygulama ölürse kullanıcı aynı kaydı
+//  yeniden işliyor; ikinci başarılı işleme artık dakika düşmüyor.
+//
 //  Depolama enjekte edilebilir: üretimde Keychain, testte bellek içi. Bu ayrım
 //  CI'da ortaya çıkan gerçek bir hatadan doğdu — eski sürüm `SecItemAdd`/
 //  `SecItemUpdate` dönüş kodlarını yok sayıyordu, yazma başarısız olduğunda
@@ -510,7 +515,14 @@ public struct QuotaReportedUsage: Sendable, Equatable {
 /// `let`; "unchecked" yalnızca kilit alanı için.
 public final class QuotaManager: @unchecked Sendable {
 
-    public static let shared = QuotaManager(storage: KeychainQuotaStorage())
+    /// Üretim yöneticisi. Faturalanmış kayıt defteri YALNIZCA burada bağlı:
+    /// defter bakiyeyle aynı ömürde (Keychain) yaşamalı. Testlerin bellek içi
+    /// bakiyesiyle Keychain'deki bir defteri eşlemek, bir testin faturaladığı
+    /// kaydı başka bir testte "zaten ödendi" saymak olurdu.
+    public static let shared = QuotaManager(
+        storage: KeychainQuotaStorage(),
+        billingLedger: KeychainBilledNoteLedgerStorage()
+    )
 
     /// Ücretsiz planın AYLIK dakikaları.
     ///
@@ -549,9 +561,23 @@ public final class QuotaManager: @unchecked Sendable {
     /// sonsuza kadar bekler.
     private let lock = NSLock()
 
-    public init(storage: any QuotaStorage, calendar: Calendar = .current) {
+    /// Aynı kaydın ikinci kez faturalanmasını engelleyen defter
+    /// (`BilledNoteLedger.swift`). `nil` → tekilleştirme YOK, her başarılı
+    /// düşüm faturalanır (bu sürümden önceki davranış).
+    private let billingLedger: (any BilledNoteLedgerStorage)?
+
+    /// - Parameter billingLedger: Varsayılanı `nil`: yalnızca `shared`
+    ///   Keychain defteriyle kuruluyor. Varsayılan bellek içi bir defter
+    ///   olsaydı aynı ses yolunu iki kez işleyen mevcut testler sessizce
+    ///   ikinci düşümü kaybederdi.
+    public init(
+        storage: any QuotaStorage,
+        calendar: Calendar = .current,
+        billingLedger: (any BilledNoteLedgerStorage)? = nil
+    ) {
         self.storage = storage
         self.calendar = calendar
+        self.billingLedger = billingLedger
     }
 
     // MARK: Okuma
@@ -635,6 +661,89 @@ public final class QuotaManager: @unchecked Sendable {
 
     public func deductUsage(durationSeconds: Double, lane: QuotaLane, now: Date = Date()) throws {
         lock.lock(); defer { lock.unlock() }
+        try deductLocked(durationSeconds: durationSeconds, lane: lane, now: now)
+    }
+
+    // MARK: Tekilleştirilmiş faturalama
+
+    /// Bu kayıt daha önce BAŞARIYLA faturalandı mı.
+    ///
+    /// Defter bağlı değilse ya da okunamıyorsa `false`: kanıtlanamayan bir "zaten
+    /// ödendi" kararı kullanıcıya bedava işleme verirdi; belirsizlikte bu
+    /// sürümden önceki davranışa (faturala) dönülüyor.
+    public func hasBilled(_ billingKey: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return readBillingLedgerLocked()?.contains(billingKey) ?? false
+    }
+
+    /// `deductUsage` ile aynı düşüm, ama aynı `billingKey` için EN FAZLA BİR KEZ.
+    ///
+    /// Kontrol, defter yazımı ve düşüm TEK kilit altında: aynı notu iki
+    /// ekran aynı anda bitirirse ikincisi defteri kesin olarak dolu görüyor.
+    ///
+    /// Sıra: önce defter, sonra bakiye. Düşüm hata verirse defter girdisi geri
+    /// alınıyor — sonuç kullanıcıya verilmeyecek ve bir sonraki deneme
+    /// faturalanmalı. Geri alma da yazılamazsa kullanıcı o kaydı bir kez
+    /// bedava işler; depo arızasında kaybeden taraf biz olmalıyız (aynı ilke
+    /// düşümdeki bakiye → sayaç sırasında, `deductLocked`).
+    ///
+    /// - Returns: Düşüm yapıldıysa `true`; kayıt daha önce faturalanmışsa
+    ///   hiçbir şeye dokunmadan `false`.
+    @discardableResult
+    public func deductUsageOnce(
+        durationSeconds: Double,
+        lane: QuotaLane,
+        billingKey: String,
+        now: Date = Date()
+    ) throws -> Bool {
+        lock.lock(); defer { lock.unlock() }
+
+        // Defter bağlı değilse ya da okunamıyorsa tekilleştirme yapılamaz:
+        // düz düşüme dönülüyor ve okunamayan defterin ÜZERİNE YAZILMIYOR —
+        // boş bir defter yazmak içindeki bütün girdileri silerdi.
+        guard let billingLedger, let ledger = readBillingLedgerLocked() else {
+            try deductLocked(durationSeconds: durationSeconds, lane: lane, now: now)
+            return true
+        }
+
+        guard !ledger.contains(billingKey) else { return false }
+
+        let recorded = writeBillingLedgerLocked(ledger.recording(billingKey), to: billingLedger)
+        do {
+            try deductLocked(durationSeconds: durationSeconds, lane: lane, now: now)
+        } catch {
+            if recorded {
+                writeBillingLedgerLocked(ledger, to: billingLedger)
+            }
+            throw error
+        }
+        return true
+    }
+
+    /// Defter; yoksa boş, okunamıyor ya da çözülemiyorsa `nil`.
+    private func readBillingLedgerLocked() -> BilledNoteLedger? {
+        guard let billingLedger else { return nil }
+        switch billingLedger.readBilledNotesState() {
+        case .missing:
+            return BilledNoteLedger()
+        case .found(let data):
+            return try? JSONDecoder().decode(BilledNoteLedger.self, from: data)
+        case .unreadable:
+            return nil
+        }
+    }
+
+    @discardableResult
+    private func writeBillingLedgerLocked(
+        _ ledger: BilledNoteLedger,
+        to billingLedger: any BilledNoteLedgerStorage
+    ) -> Bool {
+        guard let data = try? JSONEncoder().encode(ledger) else { return false }
+        return billingLedger.writeBilledNotes(data)
+    }
+
+    /// Düşümün kendisi. Kilidin ALINMIŞ olduğunu varsayar.
+    private func deductLocked(durationSeconds: Double, lane: QuotaLane, now: Date) throws {
         prepareLocked(now: now)
 
         let planBalance = planBalanceLocked(lane)

@@ -26,9 +26,13 @@
 #   GET /repos/ggml-org/llama.cpp/releases/tags/b10456
 #   -> llama-b10456-xcframework.zip, size 286349259,
 #      digest sha256:0223bedd...88cc02   (okundugu tarih: 2026-12-01)
-# Boyut asagidaki PINNED_BYTES ile birebir ayni. Zip'in kendisi indirilip
-# elle ozetlenmedi; pin ilk gercek indirmede (onbellek iskasi) sinanmis
-# olacak. Tutmazsa betik durur -- sessizce gecmez.
+# Boyut asagidaki PINNED_BYTES ile birebir ayni. Pin gercek indirmede
+# SINANDI: dalga-1'in ilk CI kosusu (run 46525953588, 2026-11-30) onbellegi
+# iskaladi, zip'i indirdi ve "sha256 dogrulandi" yazdi. Tutmasaydi betik
+# dururdu -- sessizce gecmez.
+#
+# Cihaz dilimi (ios-arm64) da asagidaki python blogunda ZORUNLU: eksikse betik
+# duruyor. CI'daki "Build (iOS device, Release)" isi bu dilime linkleniyor.
 #
 set -euo pipefail
 

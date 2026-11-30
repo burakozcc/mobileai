@@ -293,6 +293,60 @@
         }
       }
     },
+    "%lld dk · güncel değil": {
+      "comment": "Kilit ekranı satır içi widget'ı: kalan dakika ve bu sayının bayat olduğu (24 saatten uzun süredir doğrulanmadı). %lld = dakika.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld د · غير محدّث"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld মিনিট · হালনাগাদ নয়"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld min · not up to date"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld min · sin actualizar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld min · pas à jour"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld मिनट · अपडेट नहीं"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld dk · güncel değil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 分钟 · 非最新"
+          }
+        }
+      }
+    },
     "AuraVoice Kayıt": {
       "extractionState": "manual",
       "localizations": {
@@ -557,6 +611,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "你的分钟数已续期"
+          }
+        }
+      }
+    },
+    "Güncel değil": {
+      "comment": "Kota widget'ı: uygulama gösterilen dakikayı 24 saatten uzun süredir doğrulamadı; havuz adının yerine çıkan kısa etiket.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "غير محدّث"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "হালনাগাদ নয়"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not up to date"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sin actualizar"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Pas à jour"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "अपडेट नहीं है"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Güncel değil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "数据非最新"
           }
         }
       }

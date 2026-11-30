@@ -16,6 +16,9 @@
 //     entegrasyonu bu dosyaya dokunmadan takılabilir, testte sahte motor verilebilir.
 //   • Kota yalnızca başarılı işlemede düşülüyor; hata durumunda kullanıcı
 //     dakikasını kaybetmiyor.
+//   • Aynı kayıt (aynı ses dosyası) en fazla BİR KEZ faturalanıyor
+//     (`billingKey`, `QuotaManager.deductUsageOnce`): sonuç üretilip not
+//     kalıcılaşmadan ölen uygulamada yeniden işleme ikinci kez ödetmiyor.
 //
 
 import Foundation
@@ -81,11 +84,20 @@ public final class ProcessingRouter: Sendable {
         progress: ProcessingProgress?
     ) async throws -> ProcessingResult {
 
+        // Bu kayıt daha önce BAŞARIYLA faturalandıysa (sonuç üretildi ama not
+        // kalıcılaşmadan uygulama öldü, kullanıcı şimdi yeniden işliyor) kota
+        // kapıları uygulanmıyor: dakikası zaten ödenmiş bir kaydı "dakikan
+        // yetmiyor" diye reddetmek, kullanıcıyı parasını verdiği sonuçtan
+        // mahrum bırakırdı. Bu okuma yalnızca kapı için; asıl karar aşağıda
+        // `deductUsageOnce` içinde kilit altında yeniden veriliyor.
+        let billingKey = Self.billingKey(for: request)
+        let alreadyBilled = billingKey.map { quotaManager.hasBilled($0) } ?? false
+
         // Kota kapısı mod dalından ÖNCE: iki mod da ölçülüyor. Ölçülen havuz
         // ise moda göre değişiyor — cihaz içi işleme bulut dakikasını, bulut
         // işleme cihaz içi dakikasını yakmıyor.
         let requestedLane = QuotaLane(mode: request.mode)
-        guard hasRoom(for: request.durationSeconds, lane: requestedLane) else {
+        guard hasRoom(for: request.durationSeconds, lane: requestedLane, alreadyBilled: alreadyBilled) else {
             throw AuraError.insufficientQuota(
                 requiredSeconds: request.durationSeconds,
                 availableSeconds: quotaManager.getRemainingSeconds(requestedLane),
@@ -94,7 +106,7 @@ public final class ProcessingRouter: Sendable {
         }
 
         let startTime = CFAbsoluteTimeGetCurrent()
-        let (raw, billedLane) = try await run(request: request, progress: progress)
+        let (raw, billedLane) = try await run(request: request, progress: progress, alreadyBilled: alreadyBilled)
         let elapsed = CFAbsoluteTimeGetCurrent() - startTime
 
         // Faturalanan havuz, işi GERÇEKTEN yapan motorunki. Bulut isteği cihaz
@@ -109,14 +121,32 @@ public final class ProcessingRouter: Sendable {
             available: quotaManager.getRemainingSeconds(billedLane)
         )
 
-        // Dakika yalnızca sonuç üretildikten sonra düşülür.
-        try quotaManager.deductUsage(durationSeconds: billableSeconds, lane: billedLane)
+        // Dakika yalnızca sonuç üretildikten sonra düşülür — ve aynı kayıt
+        // için EN FAZLA BİR KEZ. Kayıt daha önce başarıyla faturalandıysa
+        // (iki ekranın yarışı, çift dokunuş, not yazılmadan ölen uygulama)
+        // ikinci düşüm yapılmıyor. Başarısız denemeler hiç faturalanmadığı
+        // için deftere girmiyor: onlardan sonraki ilk başarılı tekrar
+        // faturalanıyor. Havuz da fark etmiyor: önce cihaz içinde ödenmiş bir
+        // kayıt sonradan bulutta işlenirse yine ikinci kez ödenmiyor.
+        let chargedSeconds: Double
+        if let billingKey {
+            let charged = try quotaManager.deductUsageOnce(
+                durationSeconds: billableSeconds,
+                lane: billedLane,
+                billingKey: billingKey
+            )
+            chargedSeconds = charged ? billableSeconds : 0
+        } else {
+            try quotaManager.deductUsage(durationSeconds: billableSeconds, lane: billedLane)
+            chargedSeconds = billableSeconds
+        }
 
         return ProcessingResult(
             rawTranscript: raw.rawTranscript,
             summaryMarkdown: raw.summaryMarkdown,
             detectedLanguage: raw.detectedLanguage,
-            usedMinutes: billableSeconds / 60.0,
+            // Gerçekten DÜŞÜLEN dakika: ikinci kez işlenen kayıtta sıfır.
+            usedMinutes: chargedSeconds / 60.0,
             processingTimeSeconds: elapsed,
             segments: raw.segments
         )
@@ -127,8 +157,31 @@ public final class ProcessingRouter: Sendable {
     /// Tolerans hem baştaki kapıda hem yedeğe düşme kapısında aynı olsun diye
     /// tek yerde: ikisi ayrışsaydı, baştan geçen bir kayıt yedekte kıl payı
     /// reddedilebilirdi.
-    private func hasRoom(for duration: Double, lane: QuotaLane) -> Bool {
-        quotaManager.getRemainingSeconds(lane) + Self.overrunToleranceSeconds >= duration
+    ///
+    /// Daha önce faturalanmış kayıt her zaman sığar: ondan bir daha dakika
+    /// düşülmeyecek (`deductUsageOnce`).
+    private func hasRoom(for duration: Double, lane: QuotaLane, alreadyBilled: Bool) -> Bool {
+        if alreadyBilled { return true }
+        return quotaManager.getRemainingSeconds(lane) + Self.overrunToleranceSeconds >= duration
+    }
+
+    /// Aynı kaydın iki kez faturalanmasını engelleyen anahtar.
+    ///
+    /// `ProcessingRequest` not kimliği taşımıyor; ama her notun TEK ve
+    /// değişmeyen bir ses dosyası var (`rec_<UUID>.wav`) ve hem kayıt ekranı
+    /// hem not detayındaki yeniden işleme aynı dosyayı gönderiyor. Dosya adı
+    /// bu yüzden notun kimliği kadar kararlı. Klasör yolu BİLEREK dışarıda:
+    /// uygulama kapsayıcısının yolu güncellemeyle değişebiliyor, ad değişmiyor.
+    ///
+    /// İleride isteğe not kimliği eklenirse anahtar YİNE dosya adı kalmalı:
+    /// anahtarın biçimi değişirse eski biçimle faturalanmış notlar defterde
+    /// bulunamaz ve bir kez daha faturalanır.
+    ///
+    /// `nil` → anahtar çıkarılamadı; tekilleştirme yapılmaz, düz faturalanır.
+    static func billingKey(for request: ProcessingRequest) -> String? {
+        let name = request.audioFileURL.lastPathComponent
+        guard !name.isEmpty, name != "/" else { return nil }
+        return "audio:" + name
     }
 
     // MARK: Motor seçimi
@@ -140,9 +193,13 @@ public final class ProcessingRouter: Sendable {
     /// göndermek, ürünün asıl vaadini boşa çıkarmak olurdu.
     ///
     /// Dönen havuz, sonucu ÜRETEN motorun havuzu — faturalandırma onu kullanıyor.
+    ///
+    /// `alreadyBilled`: kayıt daha önce faturalandı; yedeğe düşme kapısı
+    /// cihaz içi bakiyeye bakmıyor, çünkü yedekten de dakika düşülmeyecek.
     private func run(
         request: ProcessingRequest,
-        progress: ProcessingProgress?
+        progress: ProcessingProgress?,
+        alreadyBilled: Bool
     ) async throws -> (ProcessingResult, QuotaLane) {
 
         guard request.mode == .onlineCloudFast else {
@@ -159,7 +216,9 @@ public final class ProcessingRouter: Sendable {
             // bildiriliyor, `insufficientQuota` olarak değil: kullanıcının
             // İSTEDİĞİ modu (bulut) engelleyen şey ağ, ve bulut dakikası
             // duruyor. Ağ geldiğinde istek olduğu gibi çalışacak.
-            guard isOfflineUsable(), hasRoom(for: request.durationSeconds, lane: .offline) else {
+            guard isOfflineUsable(),
+                  hasRoom(for: request.durationSeconds, lane: .offline, alreadyBilled: alreadyBilled)
+            else {
                 throw AuraError.networkUnavailable
             }
             let result = try await offlineEngine.process(request: request, progress: progress)
@@ -189,7 +248,7 @@ public final class ProcessingRouter: Sendable {
             // başarısız kılan sebep olmalı.
             guard Self.isRecoverableCloudFailure(error),
                   isOfflineUsable(),
-                  hasRoom(for: request.durationSeconds, lane: .offline)
+                  hasRoom(for: request.durationSeconds, lane: .offline, alreadyBilled: alreadyBilled)
             else { throw error }
 
             let result = try await offlineEngine.process(request: request, progress: progress)

@@ -49,7 +49,10 @@ public enum QuotaSnapshotPublisher {
             onlinePlanMinutes: max(0, onlinePlanMinutes),
             updatedAt: now,
             offlineAvailable: offlineAvailable,
-            nextRenewalAt: nextRenewalAt
+            nextRenewalAt: nextRenewalAt,
+            // Uygulama değerleri ŞİMDİ doğruladı. Bu alan verilmeseydi widget
+            // bayatlık göstergesi hiç uyanmaz, eski bir sayıyı güncel sanardı.
+            confirmedAt: now
         )
 
         // Karşılaştırma İKİ havuzu ve etkin havuzun kimliğini de kapsıyor.
@@ -68,6 +71,19 @@ public enum QuotaSnapshotPublisher {
         }
 
         if visibleUnchanged {
+            // Değerler aynı ama doğrulama damgası eskiyse yeniden yazılıyor:
+            // aksi halde değişmeyen bakiye, saatler sonra widget'ta "bayat"
+            // görünürdü. Widget zaten bayat gösteriyorsa yenileniyor ki gösterge
+            // kalksın; değilse yalnız yazılıyor (yenileme bütçesi korunur).
+            let confirmed = existing?.confirmedAt
+            if confirmed == nil || now.timeIntervalSince(confirmed!) > 60 * 60 {
+                snapshot.write()
+                if existing?.isStale(at: now) == true {
+                    WidgetCenter.shared.reloadAllTimelines()
+                    return true
+                }
+                return false
+            }
             // `offlineAvailable` uzantıda okunmuyor. Değiştiyse veri güncel
             // kalsın diye yazılıyor ama widget YENİLENMİYOR: her model kurulum
             // değişiminde yenileme bütçesini görünmeyen bir alan için harcamak

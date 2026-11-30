@@ -10,6 +10,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # SABİT Xcode. Eskiden `latest-stable` idi: runner imajı yeni bir Xcode
+  # getirdiği gün hiçbir kod değişmeden derleyici (ve Swift dili sürümü)
+  # değişiyor, CI kırmızıya dönüyor ve kırmızının sebebi diff'te görünmüyordu.
+  # 26.3 (17C529, Swift 6.2.4), son yeşil koşuların günlüğünden okundu.
+  # İmaj bu sürümü kaldırırsa "Select Xcode" adımı açık bir hatayla düşer;
+  # o zaman bu satır bilinçli olarak yükseltilir. Bu dosyadaki iki iş (test,
+  # cihaz derlemesi) aynı derleyiciyi kullansın diye tek yerde;
+  # duman-testleri.yml'deki aynı değer de BİRLİKTE değişmeli.
+  XCODE_VERSION: "26.3"
+
 jobs:
   build:
     name: Build & Test (iOS Simulator)
@@ -36,6 +47,13 @@ jobs:
       - name: Verify localization catalogs
         run: python3 Tools/verify-localizations.py
 
+      # Bilet test vektörleri iki yerde yaşıyor: sunucu tarafı için
+      # Tools/ticket-vectors/vectors.json ve onu doğrulayan Swift testinin
+      # içine gömülü kopya (test paketi kaynak ağacını okuyamıyor). Ayrışırlarsa
+      # sunucu yanlış vektörle sınanır. KAPI.
+      - name: Verify ticket test vectors
+        run: python3 Tools/ticket-vectors/check-embedded.py
+
       # "Kullanılan ama bildirilmeyen sembol" tek bir dosyada bile olsa hedefin
       # TAMAMI derlenmiyor ve hata mesajı ilgisiz bir satırı gösteriyor.
       # UYARI seviyesinde: kapsam diff olduğu için gürültü düşük ama sıfır
@@ -58,11 +76,11 @@ jobs:
           echo "Taban: $BASE"
           python3 Tools/verify-new-symbols.py --base "$BASE"
 
-      # Swift 6 için Xcode 16+ şart.
+      # Swift 6 için Xcode 16+ şart. Sürüm iş akışının başındaki env'de sabit.
       - name: Select Xcode
         uses: maxim-lobanov/setup-xcode@v1
         with:
-          xcode-version: latest-stable
+          xcode-version: ${{ env.XCODE_VERSION }}
 
       - name: Show toolchain
         run: |
@@ -196,11 +214,12 @@ jobs:
       #  - Dosya VAR ama `plutil -lint` gecmiyor -> HATA. Bozuk plist kesin kusur.
       #  - Ana uygulama manifesti YOK -> HATA. project.yml'de `AuraVoice` kaynak
       #    kokunun altinda (AuraVoice/Resources/PrivacyInfo.xcprivacy).
-      #  - Widget manifesti YOK -> UYARI. project.yml'de AuraVoiceWidget kaynak
-      #    kokunun altinda duruyor ama ayri bir `resources` satiri yok; XcodeGen'in
-      #    `.xcprivacy` uzantisini Copy Bundle Resources'a koydugu bu depoda hic
-      #    olculmedi. Ilk yesil kosuda "Widget manifesti pakette" goruldukten
-      #    sonra bu dal HATA'ya yukseltilmeli.
+      #  - Widget uzantisi ya da manifesti YOK -> HATA. Eskiden UYARI'ydi, cunku
+      #    XcodeGen'in `.xcprivacy` dosyasini uzantinin Copy Bundle Resources'ina
+      #    koydugu bu depoda olculmemisti. OLCULDU: dalga-1'in son yesil
+      #    kosusunda (run 46529385236) `.appex` icinde manifest vardi ve lint
+      #    gecti. Artik kaybolmasi bir gerileme; uyari olarak kalsaydi uzanti
+      #    hic gomulmediginde bile adim yesil gecerdi.
       - name: Verify privacy manifests
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
@@ -220,12 +239,14 @@ jobs:
           APPEX="$APP/PlugIns/AuraVoiceWidget.appex"
           WIDGET="$APPEX/PrivacyInfo.xcprivacy"
           if [ ! -d "$APPEX" ]; then
-            echo "::warning::Widget uzantisi uygulamaya gomulmemis: $APPEX"
+            echo "::error::Widget uzantisi uygulamaya gomulmemis: $APPEX"
+            FAIL=1
           elif [ -f "$WIDGET" ]; then
             plutil -lint "$WIDGET" || { echo "::error::Widget manifesti gecersiz plist"; FAIL=1; }
             echo "Widget manifesti pakette."
           else
-            echo "::warning::Widget manifesti pakette yok: $WIDGET"
+            echo "::error::Widget manifesti pakette yok: $WIDGET"
+            FAIL=1
           fi
           exit $FAIL
 
@@ -237,5 +258,153 @@ jobs:
           path: |
             build-results.xcresult
             test-results.xcresult
+          retention-days: 5
+          if-no-files-found: ignore
+
+  # --- Gerçek cihaz (arm64) + Release derlemesi --------------------------------
+  #
+  # NEDEN AYRI İŞ: yukarıdaki iş yalnız Debug + simülatör derliyor. Uygulamanın
+  # mağazaya gidecek hâli (Release: wholemodule, -O) ve llama.xcframework'ün
+  # `ios-arm64` cihaz dilimi bugüne kadar HİÇ derlenip linklenmedi. Bu sınıfın
+  # hataları simülatörde görünmüyor:
+  #   - `#if targetEnvironment(simulator)` / `#if DEBUG` arkasında kalan kod,
+  #   - yalnız wholemodule + optimizasyonda çıkan derleyici hataları,
+  #   - cihaz dilimine karşı linkleme (eksik sembol, yanlış mimari).
+  # Aksi halde ilk kez bir Mac'te "Archive" alınırken patlarlardı.
+  # Ayrı iş olduğu için test işiyle PARALEL koşuyor ve onu yavaşlatmıyor.
+  #
+  # İmzasız: takım kimliği yok (DEVELOPMENT_TEAM boş). Yani bu iş derlemeyi ve
+  # linklemeyi doğruluyor, imzalamayı ve yetkileri (entitlements) DEĞİL.
+  device-build:
+    name: Build (iOS device, Release)
+    runs-on: macos-15
+    timeout-minutes: 50
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: Show toolchain
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      # Test işiyle AYNI anahtar: iki iş aynı önbelleği paylaşıyor. İkisi de
+      # ıskalarsa ikisi de indirip kaydetmeye çalışır; ikinci kayıt "zaten var"
+      # uyarısıyla geçer, iş düşmez.
+      - name: Cache llama.xcframework
+        id: llama-cache
+        uses: actions/cache@v4
+        with:
+          path: Vendor/llama.xcframework
+          key: llama-xcframework-b10456-${{ hashFiles('Tools/fetch-llama.sh') }}
+
+      - name: Fetch llama.xcframework
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        run: bash Tools/fetch-llama.sh
+
+      # fetch-llama.sh `ios-arm64` dilimini zaten koruyor ve yoksa duruyor
+      # (betikteki python bloğu); son yeşil koşunun günlüğünde de iki dilim
+      # görünüyor. Bu adım yine de var çünkü önbellekten dönen eski bir
+      # xcframework betiği hiç koşturmuyor — dilim eksikse derleme yerine
+      # burada, net bir mesajla düşsün.
+      - name: Verify device slice
+        run: |
+          PLIST=Vendor/llama.xcframework/Info.plist
+          SLICES=$(/usr/libexec/PlistBuddy -c "Print :AvailableLibraries" "$PLIST")
+          echo "$SLICES" | grep LibraryIdentifier
+          if ! echo "$SLICES" | grep -q "LibraryIdentifier = ios-arm64$"; then
+            echo "::error::llama.xcframework icinde iOS cihaz dilimi (ios-arm64) yok - cihaz derlemesi linklenemez"
+            exit 1
+          fi
+          echo "Cihaz dilimi dogrulandi."
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      # `generic/platform=iOS`: belirli bir cihaz gerekmiyor, arm64 için
+      # derliyor. DerivedData yolu sabit ki sonraki adım ürünü aramasın.
+      - name: Build (Release, generic iOS device)
+        id: device-build
+        run: |
+          xcodebuild build \
+            -project AuraVoice.xcodeproj \
+            -scheme AuraVoice \
+            -configuration Release \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath "$RUNNER_TEMP/dd-device" \
+            -resultBundlePath device-build.xcresult \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      # Derlemenin geçmesi uygulamanın cihazda AÇILACAĞINI söylemiyor:
+      # llama.framework DİNAMİK ve pakete gömülmemişse derleme yine yeşil olur,
+      # uygulama ise cihazda dyld "Library not loaded" ile açılışta ölür.
+      # Bu yüzden ürünün içine bakıyoruz:
+      #  - uygulama ikilisi ve llama ikilisi arm64 mü,
+      #  - gömülen llama simülatör platformu için mi derlenmiş (simülatör
+      #    dilimi de arm64 içerdiği için mimari tek başına bunu ayırmıyor;
+      #    `vtool` platform adını basıyorsa "SIMULATOR" geçmemeli. Sürüm
+      #    platformu sayıyla basarsa denetim sessizce geçer — yanlış alarm
+      #    vermektense kör kalmayı seçtik, çıktı günlükte duruyor),
+      #  - llama.framework `Frameworks/` altında mı,
+      #  - widget uzantısı gömülü mü (HATA; test işindeki manifest denetimiyle
+      #    aynı gerekçe: Debug'da gömülü olduğu ölçüldü, Release'te kaybolması
+      #    yalnız yapılandırma farkından çıkabilecek bir gerileme).
+      - name: Inspect device product
+        run: |
+          APP="$RUNNER_TEMP/dd-device/Build/Products/Release-iphoneos/AuraVoice.app"
+          if [ ! -d "$APP" ]; then
+            echo "::error::Release-iphoneos/AuraVoice.app bulunamadi"
+            ls -la "$RUNNER_TEMP/dd-device/Build/Products" || true
+            exit 1
+          fi
+          FAIL=0
+          echo "--- uygulama ikilisi ---"
+          lipo -info "$APP/AuraVoice"
+          if ! lipo -info "$APP/AuraVoice" | grep -q "arm64"; then
+            echo "::error::Uygulama ikilisi arm64 degil"
+            FAIL=1
+          fi
+          LLAMA="$APP/Frameworks/llama.framework/llama"
+          if [ -f "$LLAMA" ]; then
+            echo "--- llama.framework ---"
+            lipo -info "$LLAMA"
+            if ! lipo -info "$LLAMA" | grep -q "arm64"; then
+              echo "::error::Gomulu llama ikilisi arm64 degil"
+              FAIL=1
+            fi
+            BUILD_INFO=$(xcrun vtool -show-build "$LLAMA" 2>&1 || true)
+            echo "$BUILD_INFO" | grep -i -E "platform|minos" || true
+            if echo "$BUILD_INFO" | grep -q "SIMULATOR"; then
+              echo "::error::Gomulu llama simulator platformu icin derlenmis (cihazda yuklenmez)"
+              FAIL=1
+            fi
+          else
+            echo "::error::llama.framework uygulamaya gomulmemis: $LLAMA (cihazda acilista dyld hatasi)"
+            ls -la "$APP/Frameworks" || true
+            FAIL=1
+          fi
+          if [ -d "$APP/PlugIns/AuraVoiceWidget.appex" ]; then
+            echo "Widget uzantisi gomulu."
+          else
+            echo "::error::Widget uzantisi Release paketinde yok"
+            FAIL=1
+          fi
+          exit $FAIL
+
+      - name: Upload result bundle on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcresult-device-build
+          path: device-build.xcresult
           retention-days: 5
           if-no-files-found: ignore

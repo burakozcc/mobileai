@@ -19,7 +19,42 @@ Bu belge 1 Aralık 2026'da uygulamanın tamamı dokuz alt sisteme bölünüp oku
 
 Her dalga kendi dalında yapılır, push öncesi çok ajanlı incelemeden geçer ve CI yeşil olmadan `main`e girmez.
 
+## Dalga 1 sonucu
+
+`dalga-1` dalı üç commit'le `main`e girdi: `4bafaa1` (incelemenin doğruladığı kusurlar, 92 düzeltme, sekiz ayrık dosya grubu), `b58efea` (gruplar arası bağlantılar + CI'ın yakaladığı önbellek hatası), `3f6def8` (gerileme incelemesinin bulduğu dört hata). Dalın son CI koşusu (run 46529385236) yeşil: **717 test / 141 suite**, sekiz `.lproj` ve iki gizlilik manifesti pakette. Aynı dalın ilk koşusu kırmızıydı ve bunu CI yakaladı: model dosyası boyutu `URL.resourceValues` ile okunuyordu, sonuç URL nesnesinde önbelleğe alındığı için tamamlanmış dosya hâlâ yarım görünüyordu (`b58efea` ile düzeldi). Aşağıdaki özet commit mesajlarından ve CI günlüğünden; tek tek satırların durumu için "Doğrulanmış kusurlar" listesi dalga 1 ÖNCESİ anlık görüntü olarak bırakıldı.
+
+### Kapanan kusur sınıfları
+
+- **Çökme:** 512 jetonu aşan istemde llama.cpp'nin süreci düşürmesi (istem `n_batch` dilimleriyle veriliyor); bozuk bilet metninin imza doğrulamasından önce çökertmesi.
+- **Veri kaybı — kayıt:** durdurmanın yeniden girişe açık olması; kapanışta kuyruktaki tamponların atılması; disk yazma hatasının yutulması; rota/format değişimi ve medya servisleri sıfırlanmasının dinlenmemesi; kayıt SIRASINDA ölen oturumun sesinin kaybolması (açılışta WAV başlığı onarılıp `.failed` not olarak kurtarılıyor); açılış kurtarmasının yeni başlamış canlı kaydı yarım sanıp silmesi; disk dolduğunda not yazılamayan sesin yetim diye silinmesi.
+- **Veri kaybı — not ve kota:** görev işaretlerinin bayat kopyayla ezilmesi; bilet dakikasının yenileme/plan/senkronda silinmesi (plan ve ek kovası ayrıldı).
+- **Güvenlik / para:** bozdurulmuş biletin ikinci kez bozdurulması; yarım yazılmış dönem başının "ay doldu" sayılıp bedava aylık dolum vermesi; uygulamaya gömülen ikili çerçevenin yalnız bayt sayısıyla doğrulanması (sha256 pini eklendi ve **CI'da gerçek indirmede sınandı**, run 46525953588).
+- **Ölü yollar:** başarısız notun yeniden işlenememesi (not detayından yeniden işleme); konuşmacı ayrıştırma modelinin hiç indirilmemesi; arka plan indirme oturumunun açılışta sahiplenilmemesi; desteklemeyen cihazda nöral modelin indirilebilmesi.
+- **Bulut:** kota tükenmesinin (HTTP 402) ayrı ve yedeklenemez hata olması; yanıltıcı "ses cihazdan çıkmadı" notu; iptalin yutulması.
+- **Yanıltıcı metin / yerelleştirme:** olmayan özellik vaatleri kaldırıldı; sekme başlıkları ve büyük harf dönüşümü yerelleştirildi; metin jetonları sabit punto yerine metin stiline bağlandı; Ayarlar'daki gizlilik satırı gerçeğe çekildi.
+- **Yayın:** gizlilik manifesti kodun gerçek davranışıyla hizalandı (Device ID, transkript metni, App Group gerekçesi); widget uzantısının kendi manifesti eklendi; kullanılmayan konuşma tanıma izni kaldırıldı; senkron Keychain'de kalıcı kurulum kimliği gönderiyor; CI manifestleri ve çoğul belirteç kuralını denetliyor.
+
+### Cihazda doğrulanMAyanlar
+
+Yukarıdakilerin hepsi CI'da **simülatörde, modelsiz, ağsız ve imzasız** sınandı. Şunlar düzeltildi ama düzeltmenin gerçekte çalıştığı görülmedi:
+
+- Kayıt kurtarma ve kesinti yolları: rota değişimi, medya servisleri sıfırlanması, kayıt sırasında öldürülen uygulamanın WAV'ı — simülatör bu olayları üretmiyor.
+- llama dilimli decode ve konuşmacı ayrıştırma indirmesi gerçek modelle hiç koşmadı (dalga-2'de duman iş akışı yazıldı, aşağıda).
+- Arka plan indirme oturumunun uygulama öldükten sonra dosyayı teslim etmesi — yalnız gerçek cihaz.
+- Keychain'deki kalıcı kurulum kimliği ve kota depoları — imzasız CI Keychain'e yazamıyor.
+- Dynamic Type, RTL ve VoiceOver düzeltmelerinin ekrandaki görünüşü — hiçbir ekran görülmedi.
+- Gizlilik manifestleri yalnız `plutil -lint` ile denetleniyor; App Store'un kabulü yüklemede görülür.
+
+### Dalga 2'de CI ve yayın hazırlığına eklenenler
+
+- **Release + gerçek cihaz (arm64) derleme işi** (`ios-build.yml` → "Build (iOS device, Release)"): imzasız, test işiyle paralel; ürünün içinde uygulama ve `llama.framework` ikililerinin arm64 olduğunu ve llama'nın gömüldüğünü denetliyor. llama'nın `ios-arm64` dilimi xcframework'te var (betik zorunlu kılıyor, günlükte görünüyor). İlk koşunun sonucu bu belge yazılırken görülmedi.
+- **Sabitlemeler:** Xcode `latest-stable` → `26.3`; argmax-oss-swift `from: 0.9.0` → `exactVersion: 0.18.0` (ikisi de son yeşil koşunun günlüğünden). Geçişli SPM bağımlılıkları hâlâ sabit değil (README "Bağımlılık sabitleme").
+- **Duman testleri** (`duman-testleri.yml`, elle + haftalık): WhisperKit tiny ve SmolLM2-135M GGUF commit'e sabitli adreslerden, özetleri doğrulanarak indiriliyor; `AuraVoiceTests/DumanTestleri.swift` gerçek deşifre ve 512+ jetonluk gramerli üretim yapıyor. Ortam değişkeni yoksa atlanıyor; iş, suite'lerin gerçekten koştuğunu ayrıca denetliyor. İlk koşu elle tetiklenmeyi bekliyor.
+- Widget uzantısı / manifesti eksikliği CI'da uyarıdan **hataya** yükseltildi (ilk yeşil koşuda ikisi de pakette ölçüldü).
+
 ## Doğrulanmış kusurlar
+
+> Bu liste dalga 1 ÖNCESİ incelemenin anlık görüntüsü; kapananlar için yukarıdaki "Dalga 1 sonucu"na bakın.
 
 ### Ses kaydı
 
@@ -328,7 +363,7 @@ Aşağıdakiler bir Mac, bir sunucu, bir hesap ya da bir ürün kararı istiyor;
 - Ürün kararı: görüşme kaydı istemi varsayılan açık mı kapalı mı olacak, Çin mağazasında dağıtım yapılacak mı (CallKit kısıtı), Siri ifadesindeki "gizli kayıt" adlandırması korunacak mı.
 - Ürün kararı: PROXY-SOZLESMESI.md §5.4 — cihazın senkronsuz ne kadar çalışabileceği (gün ya da dakika eşiği).
 - App Store Connect gizlilik etiketleri (nutrition label) ve inceleme notu (görüşme kaydının kendiliğinden başlamadığı açıklaması) ancak hesapla girilebilir; içerik depoda hazırlanabilir.
-- llama.xcframework sha256 değeri: son 40 CI koşusunun hepsi önbellekten döndüğü için günlükte yok; sabitlemek için bir önbellek ıskası (CI koşusu) ya da 286 MB'lık zip'in indirilmesi gerekiyor.
+- ~~llama.xcframework sha256 değeri: son 40 CI koşusunun hepsi önbellekten döndüğü için günlükte yok; sabitlemek için bir önbellek ıskası (CI koşusu) ya da 286 MB'lık zip'in indirilmesi gerekiyor.~~ **KAPANDI (dalga 1):** pin GitHub release API'sinden alındı ve run 46525953588'deki önbellek ıskasında gerçek indirmeyle doğrulandı.
 - Uygulamanın bir kez gerçekten çalıştırılması (Mac + simülatör/cihaz): AVAudioEngine kaydı, kesinti/Bluetooth rotaları, RecordingView'ın gerçek zamanlama davranışı (çift durdurma yarışının sahada doğrulanması dahil) yalnızca orada görülebilir.
 - Üç Keychain deposu (KeychainQuotaStorage, KeychainCredentialStore, KeychainTicketLedgerStorage): CI imzasız derlemede Keychain yazmayı reddettiği için hiç test edilemiyor; imzalı derleme = Apple geliştirici takımı gerekir.
 - Gerçek model çıkarımı: WhisperKit ASR, llama.cpp/Qwen3.5-2B (mimarisi kodda 'doğrulanmamış' işaretli), SpeakerKit ayrıştırma — CI model indirmiyor; kalite ve bellek ölçümü cihaz ister.

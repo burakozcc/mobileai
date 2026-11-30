@@ -37,19 +37,77 @@ dSYM'leri atıyor.
 İndirilen zip **sha256 ile doğrulanıyor** ve tutmazsa açılmıyor: içinden çıkan
 `llama.framework` uygulamaya gömülüp imzalandığı için bayt sayısı tek başına
 yeterli bir kanıt değildi. Pin, GitHub release API'sinin bildirdiği özetten
-alındı (betiğin başında yazılı); zip elle indirilip özetlenmedi, yani pin ilk
-gerçek indirmede sınanmış olacak. CI önbelleğinin anahtarı etiketle birlikte
-betiğin özetini de taşıyor: pin ya da etiket değiştiğinde önbellek ıskalıyor ve
-indirme + sha256 doğrulaması gerçekten koşuyor. Betik değişmediği sürece
-önbellek isabet ediyor ve betik CI'da koşmuyor.
+alındı (betiğin başında yazılı) ve **gerçek bir indirmede sınandı**: dalga-1'in
+ilk CI koşusu (run 46525953588) önbelleği ıskaladı, zip'i indirdi ve
+`sha256 dogrulandi` yazdı; iki dilim (`ios-arm64`, `ios-arm64_x86_64-simulator`)
+korundu. CI önbelleğinin anahtarı etiketle birlikte betiğin özetini de
+taşıyor: pin ya da etiket değiştiğinde önbellek ıskalıyor ve indirme + sha256
+doğrulaması gerçekten koşuyor. Betik değişmediği sürece önbellek isabet ediyor
+ve betik CI'da koşmuyor.
 
 Testler:
 
 ```bash
-xcodebuild test -project AuraVoice.xcodeproj -scheme AuraVoice -destination 'platform=iOS Simulator,name=iPhone 16'
+xcodebuild test -project AuraVoice.xcodeproj -scheme AuraVoice -destination 'platform=iOS Simulator,name=iPhone 16' -testLanguage tr -testRegion TR
 ```
 
-`.github/workflows/ios-build.yml` aynı adımları macOS runner'ında koşturur.
+### CI işleri
+
+| İş akışı / iş | Ne zaman | Ne yapıyor |
+|---|---|---|
+| `ios-build.yml` → **Build & Test (iOS Simulator)** | her push, PR | Katalog ve sembol denetimi, Debug + simülatör derlemesi, bütün birim testleri (`-testLanguage tr`), paketteki dil ve gizlilik manifesti denetimi |
+| `ios-build.yml` → **Build (iOS device, Release)** | her push, PR (test işiyle paralel) | `generic/platform=iOS` için **Release** (wholemodule, `-O`) imzasız derleme; ürünün içinde uygulama ve `llama.framework` ikililerinin arm64 olduğu ve llama'nın gerçekten gömüldüğü denetleniyor |
+| `duman-testleri.yml` → **Smoke (real models)** | elle (Actions → Run workflow) + haftalık (Pazartesi) | Gerçek modellerle duman testleri (`AuraVoiceTests/DumanTestleri.swift`), aşağıda |
+
+**Cihaz derlemesi neden ayrı iş:** simülatör derlemesi Release
+optimizasyonunu, `#if targetEnvironment(simulator)` / `#if DEBUG` arkasındaki
+kodu ve llama'nın `ios-arm64` cihaz dilimine linklemeyi hiç görmüyor; bu
+sınıfın hataları aksi halde ilk kez bir Mac'te "Archive" alınırken çıkardı.
+Cihaz dilimi xcframework'te **var** (`fetch-llama.sh` onu korumazsa betik
+duruyor; son koşuların günlüğünde iki dilim de listeleniyor), iş yine de
+önbellekten dönen eski bir çerçeveye karşı ayrıca bakıyor. İş **imzasız**:
+derlemeyi ve linklemeyi doğruluyor, imzalamayı, yetkileri
+(`Support/*.entitlements`) ve cihazda açılmayı doğrulamıyor. Bu iş dalga-2'de
+eklendi; bu satır yazılırken ilk koşusunun sonucu görülmemişti.
+
+**Duman testleri:** `Tools/fetch-smoke-models.py` iki herkese açık modeli
+commit'e sabitlenmiş adreslerden indirip her dosyanın özetini doğruluyor —
+WhisperKit **tiny** (`argmaxinc/whisperkit-coreml`, ~77 MB) ve
+**SmolLM2-135M-Instruct Q4_K_M** (`bartowski/SmolLM2-135M-Instruct-GGUF`,
+~105 MB; ChatML şablonlu, üretimdeki Qwen'in yerine geçen küçük bir model).
+Konuşma örneği runner'da macOS `say` ile üretilip 16 kHz mono WAV'a
+çevriliyor. Testler yalnız `AURA_SMOKE_MODELS_DIR` varken koşuyor (iş akışı
+`TEST_RUNNER_AURA_SMOKE_MODELS_DIR` veriyor; xcodebuild öneki atıp test
+sürecine geçiriyor); normal test işinde "atlandı" görünürler. İş, iki duman
+suite'inin gerçekten "passed" yazdığını ayrıca denetliyor — değişken test
+sürecine ulaşmazsa yeşil değil kırmızı olsun diye. Sınırı: simülatörde Core ML
+ve llama CPU'da koşuyor; cihazdaki hız, bellek ve ANE/Metal yolu bu işle
+doğrulanmıyor. Zamanlanmış tetikleme GitHub'da yalnız varsayılan dalda
+(`main`) çalışıyor. İlk koşunun sonucu bu satır yazılırken görülmemişti;
+simülatörde WhisperKit/llama yüklemesi düşerse bu bir C sınırı hatası da
+olabilir, yalnız simülatöre özgü bir kısıt da — ayırmak için günlükteki hata
+metnine bakılmalı.
+
+### Bağımlılık sabitleme
+
+- **Xcode:** iş akışlarında `XCODE_VERSION: "26.3"` (17C529, Swift 6.2.4) —
+  son yeşil koşunun günlüğünden okundu. Eskiden `latest-stable` idi; runner
+  imajı yeni Xcode getirdiği gün kod değişmeden derleyici değişiyordu. İmaj
+  bu sürümü kaldırırsa "Select Xcode" adımı açık hatayla düşer; o zaman iki
+  iş akışındaki değer birlikte, bilinçli olarak yükseltilir.
+- **argmax-oss-swift (WhisperKit + SpeakerKit):** `project.yml`'de
+  `exactVersion: 0.18.0` — CI'ın son yeşil koşuda çözdüğü sürüm. **Sınır:**
+  yalnız kök paket sabit. Geçişli bağımlılıklar (o koşuda: swift-transformers
+  1.1.9, swift-jinja 2.5.2, swift-crypto 4.5.2, swift-collections 1.7.7,
+  swift-asn1 1.7.5, swift-argument-parser 1.8.2, yyjson 0.12.0) kök paketin
+  kendi aralıklarıyla çözülmeye devam ediyor, çünkü `Package.resolved` depoda
+  değil (`.xcodeproj` XcodeGen ile üretildiği için onun içindeki dosya da
+  tutulmuyor). Bunlardan birinin yeni bir minor sürümü hâlâ kod değişmeden
+  CI'ı kırabilir; kırarsa ilk bakılacak yer Build adımındaki "Resolved source
+  packages" listesi.
+- **llama.cpp:** `b10456` etiketi + sha256 (yukarıda).
+- **Duman test modelleri:** Hugging Face commit'i + dosya başına özet
+  (`Tools/fetch-smoke-models.py` başında).
 
 ### İlk çalıştırmadan önce yapılması gerekenler
 
@@ -79,8 +137,9 @@ elle Info.plist düzenlemeye gerek yok. Konuşma tanıma izni
 yapılıyor, Apple'ın Speech çatısı hiç çağrılmıyor.
 
 CI `CODE_SIGNING_ALLOWED=NO` ve `CODE_SIGN_ENTITLEMENTS=""` ile derliyor;
-`Support/*.entitlements` dosyaları ve Release yapılandırması bugüne kadar hiçbir
-imzalamadan / cihaz derlemesinden geçmedi.
+`Support/*.entitlements` dosyaları bugüne kadar hiçbir imzalamadan geçmedi.
+Release yapılandırmasının cihaz (arm64) derlemesi dalga-2'de CI'a ayrı bir iş
+olarak eklendi (yukarıda "CI işleri"), o da imzasız.
 
 ---
 
@@ -300,8 +359,8 @@ başına bilinen kusurlar [DURUM-VE-PLAN.md](DURUM-VE-PLAN.md) içinde.
 | Arama: bütün arşivde başlık + özet + transkript, aksan ve İ/ı duyarsız, depoda dilim dilim | Testli (SwiftData bellek içi + bellek içi depo); büyük arşivde hız ölçülmedi |
 | Dalga formu | Dönüşümler testli; canlı görünüm yalnız derleniyor |
 | Offline motor: çıkarımsal özetleme (sekiz dilde ipucu tabloları) | Testli |
-| Offline motor: WhisperKit ASR, paketlenmiş tokenizer, Türkçe için large-v3-turbo | Yalnız derleniyor |
-| Nöral cihaz içi özetleyici (llama.cpp + Qwen3.5-2B Q4_K_M, map-reduce, GBNF) | Boru hattı sahte üreticiyle testli; llama adaptörü ve gerçek model hiç koşmadı |
+| Offline motor: WhisperKit ASR, paketlenmiş tokenizer, Türkçe için large-v3-turbo | Yalnız derleniyor; tiny model + paketli tokenizer ile simülatörde gerçek deşifre yapan duman testi yazıldı (elle/haftalık iş), ilk koşusu henüz görülmedi; large-v3-turbo hiç koşmadı |
+| Nöral cihaz içi özetleyici (llama.cpp + Qwen3.5-2B Q4_K_M, map-reduce, GBNF) | Boru hattı sahte üreticiyle testli; llama adaptörü için küçük bir GGUF (SmolLM2-135M) ile 512+ jetonluk istem ve üretim gramerini koşturan duman testi yazıldı, ilk koşusu henüz görülmedi; Qwen3.5-2B hiç koşmadı |
 | Nöral model indirme akışı (arka plan `URLSession`, 1,28 GB, yalnız Wi-Fi) | Yalnız derleniyor |
 | Konuşmacı ayrıştırma (SpeakerKit / Pyannote v4), iki modda da; model kurulumda gerçekten indiriliyor, işleme sırasında ağa çıkılmıyor | Konuşmacı–segment eşleştirme ve kurulum/işleme model kaynağı ayrımı testli; SpeakerKit adaptörü yalnız derleniyor, indirme cihazda hiç koşmadı |
 | Online motor (Groq Whisper + Anthropic özetleme, cihaz içi yedek) | Testli (sahte ağ); Kapalı — proxy ve oturum jetonu yok |
@@ -319,8 +378,8 @@ başına bilinen kusurlar [DURUM-VE-PLAN.md](DURUM-VE-PLAN.md) içinde.
 | Not detayı: bölümler, işaretlenebilir görevler, transkript akordeonu | Özet belgesi ayrıştırma testli; görünüm yalnız derleniyor |
 | Model indirme ekranı, ayarlar, onboarding | Yalnız derleniyor |
 | Sekiz dilde yerelleştirme (tr, en, zh-Hans, hi, es, fr, ar, bn) | Katalog denetimi CI kapısı; sekiz `.lproj`un pakete girdiği CI'da ölçülüyor |
-| Gizlilik manifestleri (uygulama + widget), ikon, asset katalogu | CI iki manifestin `.app` / `.appex` içinde varlığını ve `plutil -lint`ini denetliyor (widget eksikse yalnız uyarı); ilk koşunun sonucu henüz görülmedi |
-| GitHub Actions CI (gerçek `xcodebuild` + test) | Yalnız Debug + simülatör; Release ve gerçek cihaz dilimi hiç derlenmedi |
+| Gizlilik manifestleri (uygulama + widget), ikon, asset katalogu | CI iki manifestin `.app` / `.appex` içinde varlığını ve `plutil -lint`ini denetliyor; dalga-1'in son yeşil koşusunda ikisi de pakette ve geçerliydi, eksikliği artık HATA |
+| GitHub Actions CI (gerçek `xcodebuild` + test) | Debug + simülatörde derleme ve test (son yeşil: 717 test / 141 suite); Release + gerçek cihaz (arm64) imzasız derleme işi dalga-2'de eklendi, ilk sonucu henüz görülmedi; Xcode 26.3 ve argmax-oss-swift 0.18.0 sabit |
 
 ## Kalanlar
 
@@ -331,8 +390,10 @@ bağlılar.
 
 1. **Uygulamayı bir kez çalıştırmak.** Mac gerekiyor; ekran görüntüsü ve
    cihazda doğrulama henüz yok. CI derlemeyi ve testleri doğruluyor, ama
-   gerçek bir modelle tek bir çıkarım yapılmadı. Bugüne kadarki her yeşil
-   CI koşusu, hiç çalıştırılmamış bir uygulamanın yeşili.
+   gerçek bir modelle tek bir çıkarım yapılmadı (duman iş akışı yazıldı, ilk
+   koşusu elle tetiklenmeyi bekliyor; o da simülatörde ve küçük modellerle).
+   Bugüne kadarki her yeşil CI koşusu, hiç çalıştırılmamış bir uygulamanın
+   yeşili.
 2. **Backend proxy.** Bulut modunun tamamı buna bağlı: `AuraCloudProxyBaseURL`
    tanımlı olmadığı için rota `.userProvidedKey`e düşüyor ve bireysel
    kullanıcıda o rotayı besleyen bir yüzey yok — yani bulut işleme, kurumsal
@@ -373,11 +434,11 @@ bağlılar.
    isteğe bağlı kılıyor (bkz. PROXY-SOZLESMESI.md §5.4). Sayı verilmeden
    istemci tarafı infaz yazılamıyor.
 6. **Yayın hazırlığı.** Mağazaya gönderilebilir durumda değil:
-   - Release yapılandırması ve llama'nın `ios-arm64` cihaz dilimi hiç
-     derlenip linklenmedi; CI yalnız Debug + simülatör.
-   - SPM bağımlılığı sabit değil: `project.yml` `from: 0.9.0` diyor,
-     `Package.resolved` depoda değil; 1.0 öncesi bir pakette her minor sürüm
-     hiçbir kod değişmeden CI'ı kırabilir.
+   - Release yapılandırması ve llama'nın `ios-arm64` cihaz dilimi için CI'da
+     imzasız cihaz derlemesi işi var (dalga-2); imzalı arşiv, yetkiler ve
+     cihazda açılış hâlâ geliştirici takımı + Mac istiyor.
+   - SPM: kök paket `exactVersion: 0.18.0` ile sabit; geçişli bağımlılıklar
+     sabit değil (`Package.resolved` depoda değil — "Bağımlılık sabitleme").
    - Gizlilik politikası ve kullanım koşulları URL'leri, bulut için açık rıza
      adımı ve uygulama içi lisans ekranı yok ("Cihazdan ne çıkıyor" bölümü).
    - App Store Connect gizlilik etiketi ve inceleme notu hesapla girilecek;

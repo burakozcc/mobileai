@@ -338,3 +338,176 @@ struct SharedContractValueTests {
         #expect(decoded.nextRenewalAt == Date(timeIntervalSince1970: 1_800_000_000))
     }
 }
+
+// MARK: - Widget gösterim kararı
+
+@Suite("Widget: veri yok, bayatlık ve kilit kararı")
+struct QuotaWidgetStateTests {
+
+    private let now = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func snapshot(
+        remaining: Double,
+        confirmedHoursAgo: Double?,
+        renewal: Date? = nil
+    ) -> SharedQuotaSnapshot {
+        SharedQuotaSnapshot(
+            lane: .offline,
+            offlineRemainingMinutes: remaining,
+            offlinePlanMinutes: 20,
+            onlineRemainingMinutes: 4,
+            onlinePlanMinutes: 10,
+            updatedAt: now.addingTimeInterval(-40 * 3600),
+            nextRenewalAt: renewal,
+            confirmedAt: confirmedHoursAgo.map { now.addingTimeInterval(-$0 * 3600) }
+        )
+    }
+
+    @Test("Anlık görüntü hiç yazılmamışsa 'kota bitti' denmez, düğme kilitlenmez")
+    func missingSnapshotDoesNotLock() {
+        // Kusur: `nil` sıfır sayılıyordu; App Group yanlış kurulursa (ilk Mac
+        // oturumunda en olası hata) widget kalıcı olarak "kota bitti" diyordu.
+        let state = QuotaWidgetState(snapshot: nil, at: now)
+
+        #expect(state == .unknown)
+        #expect(state.snapshot == nil)
+        #expect(!state.isConfirmedEmpty)
+        #expect(state.canRecord)
+    }
+
+    @Test("Güncel ve boş bakiye düğmeyi kilitler")
+    func freshEmptyLocks() {
+        let state = QuotaWidgetState(snapshot: snapshot(remaining: 0, confirmedHoursAgo: 1), at: now)
+
+        #expect(!state.isStale)
+        #expect(state.isConfirmedEmpty)
+        #expect(!state.canRecord)
+    }
+
+    @Test("Bir günden eski doğrulanmış sayı bayat; boş olsa da kilitlemez")
+    func staleSnapshotIsMarkedAndDoesNotLock() {
+        let stale = snapshot(remaining: 0, confirmedHoursAgo: 25)
+        let state = QuotaWidgetState(snapshot: stale, at: now)
+
+        #expect(state == .known(stale, isStale: true))
+        // Sayı hâlâ gösteriliyor (bilgi kaybolmasın), ama "şu an" iddiası yok.
+        #expect(state.snapshot?.remainingMinutes == 0)
+        #expect(!state.isConfirmedEmpty)
+        #expect(state.canRecord)
+    }
+
+    @Test("Bayatlık sınırı tam 24 saat", arguments: zip(
+        [23.99, 24.0, 30.0],
+        [false, true, true]
+    ))
+    func staleBoundary(hoursAgo: Double, expected: Bool) {
+        #expect(snapshot(remaining: 12, confirmedHoursAgo: hoursAgo).isStale(at: now) == expected)
+    }
+
+    @Test("Doğrulama anı bilinmiyorsa bayatlık iddia edilmez")
+    func unknownConfirmationIsNeverStale() {
+        // Bugünkü yayıncı değer değişmedikçe yazmıyor; `updatedAt` son
+        // DEĞİŞİKLİK anı. Ona bakılsaydı her gün uygulamayı açan ama kayıt
+        // almayan kullanıcıya doğru sayının yanında "güncel değil" yazılırdı.
+        let unconfirmed = snapshot(remaining: 12, confirmedHoursAgo: nil)
+
+        #expect(!unconfirmed.isStale(at: now.addingTimeInterval(365 * 86_400)))
+        #expect(QuotaWidgetState(snapshot: unconfirmed, at: now) == .known(unconfirmed, isStale: false))
+    }
+
+    @Test("Saat geri alınmışsa (doğrulama gelecekte) bayat sayılmaz")
+    func futureConfirmationIsNotStale() {
+        #expect(!snapshot(remaining: 12, confirmedHoursAgo: -5).isStale(at: now))
+    }
+
+    @Test("Dönem yenilemesi bayatlıktan önce gelir")
+    func renewalWinsOverStaleness() {
+        let state = QuotaWidgetState(
+            snapshot: snapshot(remaining: 0, confirmedHoursAgo: 48, renewal: now.addingTimeInterval(-3600)),
+            at: now
+        )
+        #expect(state == .renewed)
+        #expect(state.canRecord)
+    }
+
+    @Test("Zaman çizelgesi sınırları: gelecektekiler, sıralı")
+    func boundariesAreFutureAndSorted() {
+        let renewal = now.addingTimeInterval(30 * 3600)
+        // 2 saat önce doğrulandı → 22 saat sonra bayatlıyor.
+        let boundaries = snapshot(remaining: 12, confirmedHoursAgo: 2, renewal: renewal)
+            .displayBoundaries(after: now)
+
+        #expect(boundaries == [now.addingTimeInterval(22 * 3600), renewal])
+    }
+
+    @Test("Geçmişteki sınır çizelgeye girmez")
+    func pastBoundariesAreDropped() {
+        let boundaries = snapshot(
+            remaining: 12,
+            confirmedHoursAgo: 30,
+            renewal: now.addingTimeInterval(-60)
+        ).displayBoundaries(after: now)
+
+        #expect(boundaries.isEmpty)
+    }
+
+    @Test("Doğrulama anı gidiş-dönüşte korunur, eski biçimde yok sayılır")
+    func confirmationRoundTrips() throws {
+        let original = snapshot(remaining: 7, confirmedHoursAgo: 3)
+        let decoded = try JSONDecoder().decode(
+            SharedQuotaSnapshot.self,
+            from: JSONEncoder().encode(original)
+        )
+        #expect(decoded.confirmedAt == now.addingTimeInterval(-3 * 3600))
+
+        let legacy = Data("""
+        {"remainingMinutes":12,"planMinutes":30,"updatedAt":768000,"offlineAvailable":true}
+        """.utf8)
+        #expect(try JSONDecoder().decode(SharedQuotaSnapshot.self, from: legacy).confirmedAt == nil)
+    }
+}
+
+// MARK: - Widget ve Kontrol Merkezi niyetleri
+
+@Suite("Widget / Kontrol niyetleri uygulama hedefinde")
+struct WidgetLaunchIntentTests {
+
+    // Bu testlerin derlenmesi, niyetlerin UYGULAMA hedefinde de bulunduğunun
+    // kanıtı: eskiden yalnızca uzantıdaydılar ve `openAppWhenRun` niyeti
+    // uygulamayı öne getirmeyebiliyordu.
+
+    @Test("Widget düğmesinin isteği uygulamada mod belirtmeden açılır")
+    func widgetRequestMapsToPanelMode() {
+        let createdAt = Date(timeIntervalSince1970: 1_800_000_000)
+        let request = RecordingLaunchRequest(
+            StartRecordingFromWidgetIntent.launchRequest(createdAt: createdAt)
+        )
+
+        #expect(request.source == .widget)
+        #expect(request.template == .meetingNotes)
+        #expect(request.mode == nil)
+        #expect(request.createdAt == createdAt)
+    }
+
+    @Test("Kontrol Merkezi düğmesinin isteği Zero-Cloud'a sabit")
+    func controlRequestIsOffline() {
+        let request = RecordingLaunchRequest(
+            StartOfflineRecordingFromControlIntent.launchRequest()
+        )
+
+        #expect(request.source == .widget)
+        #expect(request.mode == .offlineZeroCloud)
+    }
+
+    @Test("Düğme niyetleri Kısayollar'da ikinci bir 'Kaydı Başlat' olarak görünmez")
+    func buttonIntentsAreHiddenFromShortcuts() {
+        // Uygulamanın kendi Siri niyeti (`StartRecordingIntent`) aynı adı
+        // taşıyor; bunlar artık uygulamada da derlendiği için gizlenmeseler
+        // Kısayollar'da aynı adlı iki eylem çıkardı.
+        #expect(!StartRecordingFromWidgetIntent.isDiscoverable)
+        #expect(!StartOfflineRecordingFromControlIntent.isDiscoverable)
+        // Uygulamayı açmaları ise şart: kaydı Dashboard başlatıyor.
+        #expect(StartRecordingFromWidgetIntent.openAppWhenRun)
+        #expect(StartOfflineRecordingFromControlIntent.openAppWhenRun)
+    }
+}

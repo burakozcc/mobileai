@@ -60,10 +60,15 @@ gönderiyor, yani en çok **2 tekrar**. Tekrar iki durumda yapılıyor:
 
 - **Taşıma hataları:** zaman aşımı, bağlantı kopması ve diğer ağ hataları.
   İstisnalar: "internet yok" (`notConnectedToInternet`) tekrar edilmiyor;
-  kullanıcının iptali hiç tekrar edilmiyor ve hata sayılmıyor.
+  kullanıcının iptali hiç tekrar edilmiyor ve hata sayılmıyor. **Dikkat:**
+  "mobil veri kapalı" (`dataNotAllowed`) kullanıcıya aynı "internet yok"
+  metniyle gösteriliyor ama **tekrar ediliyor** (3 deneme).
 
-Tekrarlar arasındaki bekleme: sunucu `retry-after` (saniye) gönderdiyse o
-— en çok **30 sn**; göndermediyse **1 sn**, sonra **2 sn**.
+Tekrarlar arasındaki bekleme: sunucu `retry-after` gönderdiyse o — en çok
+**30 sn**; göndermediyse **1 sn**, sonra **2 sn**. `retry-after` yalnızca
+**saniye** olarak okunuyor (ondalık olabilir: `1.5`). `0`, HTTP tarih biçimi
+(`Wed, 21 Oct …`) ya da okunamayan bir değer yok sayılıyor ve varsayılan
+bekleme uygulanıyor — sunucu tarih biçimi göndermemeli.
 
 Kaynak: `CloudHTTP.swift` → `retryableStatusCodes`, `perform`, `backoffSeconds`.
 
@@ -152,7 +157,7 @@ Multipart alanları:
 | `model` | `whisper-large-v3` veya `whisper-large-v3-turbo` |
 | `response_format` | `verbose_json` (sabit) |
 | `language` | ISO dil ipucu — **isteğe bağlı**, yoksa hiç gönderilmiyor |
-| `file` | Ses dosyası (m4a/AAC ya da wav) |
+| `file` | Ses dosyası: sıkıştırılmış ya da parçalanmış kayıt `audio/mp4` (AAC), olduğu gibi sığan kayıt `audio/wav` |
 
 Yanıt, Groq'un `verbose_json` biçimi olduğu gibi bekleniyor:
 
@@ -346,6 +351,21 @@ her dönüşte tetikleniyor.
     "periodStartMs": 1760000000000 }
 ```
 
+İstekteki `periodStartMs` **isteğe bağlı**: kota cihazda hiç kurulmamışsa ve
+dönem başı okunamıyorsa anahtar gövdeden tamamen düşüyor. Sunucu bu alanı
+yalnızca çelişki teşhisi için kullanmalı, yokluğunu hata saymamalı.
+
+Sunucu tarafı için referans kurallar (yüksek su seviyesi, `max(kendi,
+bildirilen)`, geri giden sayaç) örnekleriyle: [KOTA-TEST-VEKTORLERI.md](KOTA-TEST-VEKTORLERI.md) §2.
+
+**Aynı kaydın ikinci kez faturalanması.** İstemci aynı ses dosyasını en çok
+BİR kez faturalıyor (`QuotaManager.deductUsageOnce`, anahtar dosya adı):
+başarıyla işlenmiş bir kaydın yeniden işlenmesi kotayı tekrar düşürmüyor.
+Bulutta yeniden işlenen böyle bir kayıtta sunucu yeni bir iş kimliği (§2.2)
+ölçecek ve `max(kendi, bildirilen)` kuralı yüzünden bulut bakiyesini yine de
+düşürecek. Sunucu bunu önlemek isterse ölçümü iş kimliğine değil kayda
+bağlamalı; bugün istemci kayıt kimliğini göndermiyor (açık iş).
+
 **Yanıttaki `periodStartMs` YÜRÜRLÜKTEKİ dönemin başı olmalı** — abonelik
 çıpası (ilk satın alma tarihi) değil. İstemci gelen değeri yine de bugüne en
 yakın ay sınırına normalleştiriyor (`QuotaManager.apply`), çünkü bir aydan eski
@@ -515,6 +535,11 @@ ve bilet özelliği tamamen kapalı.
 
 ### Kanonik imza gövdesi
 
+Sunucu imzalayıcısını sınamak için sabit bir TEST anahtarıyla üretilmiş
+vektörler: [KOTA-TEST-VEKTORLERI.md](KOTA-TEST-VEKTORLERI.md) §1 ve
+`Tools/ticket-vectors/vectors.json`. CI, Swift testine gömülü kopyanın bu
+dosyayla aynı olduğunu her koşuda doğruluyor.
+
 Alanlar `|` ile birleşir, UTF-8 kodlanır, Ed25519 ile imzalanır:
 
 ```
@@ -586,7 +611,8 @@ toplam 3 deneme** (2 tekrar), bekleme §2.1'deki gibi.
 | 5xx (529 dahil) | `engineFailure` | istemcinin sabit metni | evet (500, 502, 503, 504, 529) | evet |
 | diğer 4xx | `engineFailure` | sunucunun metni (§7.2) | hayır | evet |
 | zaman aşımı, bağlantı kopması | `engineFailure` / `networkUnavailable` | istemcinin sabit metni | evet | evet |
-| internet yok | `networkUnavailable` | istemcinin sabit metni | hayır | evet |
+| internet yok (`notConnectedToInternet`) | `networkUnavailable` | istemcinin sabit metni | hayır | evet |
+| mobil veri kapalı (`dataNotAllowed`) | `networkUnavailable` | istemcinin sabit metni ("internet yok") | **evet** | evet |
 
 Kaynak: `CloudHTTP.mapError`, `CloudHTTP.perform`,
 `ProcessingRouter.isRecoverableCloudFailure`.

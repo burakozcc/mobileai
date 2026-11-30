@@ -72,6 +72,8 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         static let title = "aura.title"
         static let startDate = "aura.startDate"
         static let template = "aura.template"
+        /// Planlanan hatırlatmanın içerik özeti (bkz. `reminderFingerprint`).
+        static let fingerprint = "aura.fingerprint"
     }
 
     /// Toplantı bildirimlerinin kimlik öneki — senkronizasyonda temizlik için.
@@ -90,8 +92,9 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
 
     // MARK: - Kimlik kuralları (saf — birim testlerle doğrulanır)
 
-    /// Senkronun sileceği bekleyen toplantı hatırlatmaları: takvimde artık
-    /// karşılığı olmayanlar. Erteleme ve görüşme bildirimlerine DOKUNMAZ —
+    /// Senkronun sileceği bekleyen toplantı hatırlatmaları: istenen kümede
+    /// olmayanlar (takvimden silinen ya da tavanın dışına düşen toplantılar).
+    /// Erteleme ve görüşme bildirimlerine DOKUNMAZ —
     /// onları takvim değil kullanıcı ya da görüşme durumu yönetiyor.
     static func staleMeetingIdentifiers(pending: [String], desired: Set<String>) -> [String] {
         pending.filter { $0.hasPrefix(meetingIdentifierPrefix) && !desired.contains($0) }
@@ -122,6 +125,127 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
         let fireDate = startDate.addingTimeInterval(-Double(leadTimeMinutes) * 60)
         let delay = fireDate.timeIntervalSince(now)
         return delay > 5 ? delay : nil
+    }
+
+    // MARK: - Hatırlatma ufku (saf — birim testlerle doğrulanır)
+
+    /// Hatırlatmaların kaç saat ileriye planlandığı.
+    ///
+    /// Hatırlatmalar yalnızca uygulama tazelendiğinde (Dashboard.refresh)
+    /// planlanıyor; arka plan görevi yok. Ufuk eskiden 12 saatti: kullanıcı
+    /// uygulamayı o gün açmadıysa hiçbir toplantı için bildirim gelmiyordu.
+    /// 72 saat, cuma akşamı açılan uygulamanın pazartesi sabahki toplantıyı
+    /// da kapsaması için seçildi (≈63 saat). Daha uzağı, takvimde sonradan
+    /// değişen etkinlik için bayat bildirim riskini büyütüyor.
+    public static let reminderHorizonHours = 72
+
+    /// Aynı anda bekleyen en fazla toplantı hatırlatması.
+    ///
+    /// iOS uygulama başına yalnızca en yakın 64 bekleyen yerel bildirimi
+    /// tutuyor, gerisini sessizce atıyor. Pay, erteleme bildirimleri ve
+    /// görüşme ipucu için: onlar beş dakika / bir saniye içinde çaldığı
+    /// için sistem önce EN UZAK toplantı hatırlatmasını atardı.
+    static let maxPendingMeetingReminders = 50
+
+    /// Hatırlatma planlanacak toplantılar: çalma anı henüz gelmemiş, ufuk
+    /// içinde başlayan, en yakından uzağa, tavanla kesilmiş, tekrarsız.
+    ///
+    /// Tavan aşıldığında EN YAKIN toplantılar kazanıyor: kaçırılması en
+    /// olası olan onlar, uzaktakiler bir sonraki açılışta sıraya giriyor.
+    /// Çalma anına 5 saniyeden az kalanlar da listede kalıyor; planlama
+    /// adımı onları zaten atlıyor ama bekleyen hâllerinin senkronda
+    /// "bayat" diye çalmadan hemen önce silinmemesi gerekiyor.
+    static func meetingsToRemind(
+        from candidates: [MeetingCandidate],
+        leadTimeMinutes: Int,
+        horizonHours: Int,
+        limit: Int,
+        now: Date
+    ) -> [MeetingCandidate] {
+        let horizonEnd = now.addingTimeInterval(Double(horizonHours) * 3600)
+        let leadTime = Double(leadTimeMinutes) * 60
+
+        let eligible = candidates
+            .filter { candidate in
+                candidate.startDate.addingTimeInterval(-leadTime) > now
+                    && candidate.startDate <= horizonEnd
+            }
+            // Eşit başlangıçta kimliğe göre: tavan sınırındaki seçim her
+            // senkronda aynı olsun, iki toplantı arasında gidip gelmesin.
+            .sorted { ($0.startDate, $0.id) < ($1.startDate, $1.id) }
+
+        var selected: [MeetingCandidate] = []
+        var seen = Set<String>()
+        for candidate in eligible {
+            if selected.count >= limit { break }
+            if seen.insert(candidate.id).inserted {
+                selected.append(candidate)
+            }
+        }
+        return selected
+    }
+
+    /// Dashboard'un listelediği toplantılar: ufuk genişledi diye panel üç
+    /// günlük etkinlikle dolmasın, eskisi gibi yakın pencereyi göstersin.
+    /// Süren toplantılar (başlangıcı geçmiş) dahil.
+    static func meetingsForDisplay(
+        _ candidates: [MeetingCandidate],
+        withinHours: Int,
+        now: Date
+    ) -> [MeetingCandidate] {
+        let end = now.addingTimeInterval(Double(withinHours) * 3600)
+        return candidates.filter { $0.startDate < end }
+    }
+
+    /// Bildirimin içeriğini belirleyen alanların özeti.
+    ///
+    /// Kimlik (etkinlik + başlangıç anı) yalnızca saat değişimini yakalıyor.
+    /// Ufuk üç güne çıkınca "başlığı ya da süresi sonradan değişen etkinlik"
+    /// olasılığı da büyüdü: kimlik aynı kaldığı için eski başlıklı bildirim
+    /// yerinde duruyordu. Özet değişince istek aynı kimlikle yeniden
+    /// ekleniyor; `UNUserNotificationCenter.add` bekleyeni değiştiriyor.
+    static func reminderFingerprint(for candidate: MeetingCandidate, leadTimeMinutes: Int) -> String {
+        [
+            candidate.title,
+            String(Int(candidate.endDate.timeIntervalSince1970)),
+            candidate.isVirtual ? "virtual" : "inPerson",
+            String(leadTimeMinutes)
+        ].joined(separator: "\u{1F}")
+    }
+
+    /// Bir senkronun yapacağı iş.
+    struct MeetingReminderPlan: Equatable, Sendable {
+        /// Takvimde karşılığı kalmayan ya da tavanın dışına düşen bekleyenler.
+        let staleIdentifiers: [String]
+        /// Hiç planlanmamış ya da içeriği değişmiş toplantılar.
+        let toSchedule: [MeetingCandidate]
+    }
+
+    /// Seçilen toplantılarla bekleyen istekleri karşılaştırır.
+    ///
+    /// - Parameter pendingFingerprints: Bekleyen isteklerin özeti; eski
+    ///   sürümün planladığı isteklerde özet yok — onlar bir kez yeniden
+    ///   planlanıp özet kazanıyor.
+    static func planMeetingReminders(
+        selected: [MeetingCandidate],
+        pendingIdentifiers: [String],
+        pendingFingerprints: [String: String],
+        leadTimeMinutes: Int
+    ) -> MeetingReminderPlan {
+        let desired = Set(selected.map { meetingIdentifierPrefix + $0.id })
+        let pending = Set(pendingIdentifiers)
+
+        let toSchedule = selected.filter { candidate in
+            let identifier = meetingIdentifierPrefix + candidate.id
+            guard pending.contains(identifier) else { return true }
+            return pendingFingerprints[identifier]
+                != reminderFingerprint(for: candidate, leadTimeMinutes: leadTimeMinutes)
+        }
+
+        return MeetingReminderPlan(
+            staleIdentifiers: staleMeetingIdentifiers(pending: pendingIdentifiers, desired: desired),
+            toSchedule: toSchedule
+        )
     }
 
     private let center = UNUserNotificationCenter.current()
@@ -209,41 +333,71 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
     /// Yaklaşan toplantıları tarar, silinen/değişen etkinliklerin bildirimlerini
     /// iptal eder, eksik olanları planlar. İdempotenttir — her açılışta ve
     /// `didBecomeActive`'de güvenle çağrılabilir.
+    ///
+    /// - Parameter withinHours: Dönen (panelde LİSTELENEN) toplantıların
+    ///   penceresi. Hatırlatma ufkundan ayrı: panel yakın toplantıları
+    ///   göstermeye devam ediyor.
+    /// - Parameter reminderHorizonHours: Hatırlatma planlanan pencere.
     @discardableResult
     public func syncMeetingTriggers(
         using calendar: CalendarTriggerService = .shared,
         leadTimeMinutes: Int = 2,
-        withinHours: Int = 12
+        withinHours: Int = 12,
+        reminderHorizonHours: Int = NotificationManager.reminderHorizonHours
     ) async -> [MeetingCandidate] {
 
         guard await authorizationStatus() != .denied else { return [] }
         guard await calendar.requestAccess() else { return [] }
 
-        let candidates = await calendar.upcomingMeetings(withinHours: withinHours)
-        let desired = Dictionary(
-            candidates.map { (Self.meetingIdentifierPrefix + $0.id, $0) },
-            uniquingKeysWith: { first, _ in first }
+        let now = Date()
+        let scanned = await calendar.upcomingMeetings(
+            withinHours: max(withinHours, reminderHorizonHours)
+        )
+        let selected = Self.meetingsToRemind(
+            from: scanned,
+            leadTimeMinutes: leadTimeMinutes,
+            horizonHours: reminderHorizonHours,
+            limit: Self.maxPendingMeetingReminders,
+            now: now
         )
 
-        // 1) Artık geçerli olmayan planlı bildirimleri temizle.
-        //    Erteleme bildirimleri bu süzgecin dışında: kullanıcı "5 dk Ertele"
-        //    dediği an Dashboard bu senkronu yeniden koşturuyor.
-        let pending = await center.pendingNotificationRequests().map(\.identifier)
-        let staleIdentifiers = Self.staleMeetingIdentifiers(
-            pending: pending,
-            desired: Set(desired.keys)
-        )
-        if !staleIdentifiers.isEmpty {
-            center.removePendingNotificationRequests(withIdentifiers: staleIdentifiers)
+        // Bekleyen isteklerden yalnızca kimlik ve içerik özeti çıkarılıyor;
+        // `UNNotificationRequest` nesneleri bu satırın dışına taşınmıyor.
+        let pendingSummary: [(identifier: String, fingerprint: String?)] =
+            await center.pendingNotificationRequests().map { request in
+                (
+                    identifier: request.identifier,
+                    fingerprint: request.content.userInfo[PayloadKey.fingerprint] as? String
+                )
+            }
+        var pendingFingerprints: [String: String] = [:]
+        for entry in pendingSummary {
+            if let fingerprint = entry.fingerprint {
+                pendingFingerprints[entry.identifier] = fingerprint
+            }
         }
 
-        // 2) Eksik olanları planla.
-        let existing = Set(pending)
-        for (identifier, candidate) in desired where !existing.contains(identifier) {
+        let plan = Self.planMeetingReminders(
+            selected: selected,
+            pendingIdentifiers: pendingSummary.map { $0.identifier },
+            pendingFingerprints: pendingFingerprints,
+            leadTimeMinutes: leadTimeMinutes
+        )
+
+        // 1) Artık geçerli olmayan planlı bildirimleri temizle: takvimden
+        //    silinenler ve tavanın dışına düşen uzak toplantılar.
+        //    Erteleme bildirimleri bu süzgecin dışında: kullanıcı "5 dk Ertele"
+        //    dediği an Dashboard bu senkronu yeniden koşturuyor.
+        if !plan.staleIdentifiers.isEmpty {
+            center.removePendingNotificationRequests(withIdentifiers: plan.staleIdentifiers)
+        }
+
+        // 2) Eksik ya da içeriği değişmiş olanları planla.
+        for candidate in plan.toSchedule {
             await scheduleMeetingReminder(for: candidate, leadTimeMinutes: leadTimeMinutes)
         }
 
-        return candidates
+        return Self.meetingsForDisplay(scanned, withinHours: withinHours, now: now)
     }
 
     /// Tek bir toplantı için hatırlatma planlar. Fırlatma zamanı geçmişse atlanır.
@@ -272,7 +426,11 @@ public final class NotificationManager: NSObject, UNUserNotificationCenterDelega
             PayloadKey.meetingID: candidate.id,
             PayloadKey.title: candidate.title,
             PayloadKey.startDate: candidate.startDate.timeIntervalSince1970,
-            PayloadKey.template: SummaryTemplate.meetingNotes.rawValue
+            PayloadKey.template: SummaryTemplate.meetingNotes.rawValue,
+            PayloadKey.fingerprint: Self.reminderFingerprint(
+                for: candidate,
+                leadTimeMinutes: leadTimeMinutes
+            )
         ]
 
         // Toplantı MUTLAK bir anda başlıyor, o yüzden tetikleyici de mutlak

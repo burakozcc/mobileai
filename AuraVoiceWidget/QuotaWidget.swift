@@ -23,8 +23,8 @@ struct QuotaEntry: TimelineEntry, Sendable {
     ///
     /// Yalnızca `placeholder(in:)` kullanıyor. Gerçek zaman çizelgesinde anlık
     /// görüntü yoksa bu değer GÖSTERİLMİYOR — uydurma bir "20 dakika" yazmak
-    /// da "kota bitti" yazmak kadar yanlış olurdu; o durumu `DisplayState.unknown`
-    /// karşılıyor.
+    /// da "kota bitti" yazmak kadar yanlış olurdu; o durumu
+    /// `QuotaWidgetState.unknown` karşılıyor.
     static let placeholder = QuotaEntry(
         date: Date(timeIntervalSince1970: 0),
         snapshot: SharedQuotaSnapshot(
@@ -58,13 +58,14 @@ struct QuotaProvider: TimelineProvider {
         // boşa gider. Uygulama tazeledikçe zaten `reloadAllTimelines` çağırıyor.
         let next = now.addingTimeInterval(60 * 60)
 
-        // Dönem sınırına İKİNCİ bir giriş: anlık görüntü yalnızca uygulama
-        // çalışırken yazılıyor ve uygulama kapalıyken yenileme anını kimse
-        // bildirmiyor. Bu giriş olmasa widget, saatlik tazelemeye kadar bayat
-        // "kota bitti"yi göstermeye devam ederdi. Saatlik sınırdan sonraya
-        // düşse de ekleniyor: iOS yenilemeyi bütçe yüzünden geciktirebilir.
-        if let renewal = snapshot?.nextRenewalAt, renewal > now {
-            entries.append(QuotaEntry(date: renewal, snapshot: snapshot))
+        // Dönem sınırına ve bayatlık sınırına AYRI girişler: anlık görüntü
+        // yalnızca uygulama çalışırken yazılıyor ve uygulama kapalıyken bu
+        // anları kimse bildirmiyor. Bu girişler olmasa widget, bir sonraki
+        // tazelemeye kadar bayat "kota bitti"yi göstermeye devam ederdi.
+        // Saatlik sınırdan sonraya düşseler de ekleniyorlar: iOS yenilemeyi
+        // bütçe yüzünden geciktirebilir.
+        for boundary in snapshot?.displayBoundaries(after: now) ?? [] {
+            entries.append(QuotaEntry(date: boundary, snapshot: snapshot))
         }
         completion(Timeline(entries: entries, policy: .after(next)))
     }
@@ -83,79 +84,78 @@ struct QuotaWidgetView: View {
     /// deniyordu: `nil` sıfır sayılıyor, düğme kilitleniyordu. Oysa `nil`
     /// verinin henüz yazılmadığı demek (uygulama Dashboard'u hiç tazelemedi ya
     /// da App Group yetkisi iki hedefte eşleşmiyor) — 20 dakikası olan
-    /// kullanıcıya kalıcı olarak "kota bitti" deniyordu.
-    private enum DisplayState {
-        /// Anlık görüntü yok: sayı bilinmiyor.
-        case unknown
-        /// Anlık görüntü yazıldıktan sonra dönem sınırı geçti: gösterilecek
-        /// sayı bayat, uygulama açılınca plan kovası yenilenecek.
-        case renewed
-        case value(SharedQuotaSnapshot)
-    }
-
-    private var state: DisplayState {
-        guard let snapshot = entry.snapshot else { return .unknown }
-        if snapshot.isRenewalDue(at: entry.date) { return .renewed }
-        return .value(snapshot)
+    /// kullanıcıya kalıcı olarak "kota bitti" deniyordu. Karar artık ortak
+    /// dosyadaki `QuotaWidgetState`te ve orada birim testli.
+    private var state: QuotaWidgetState {
+        QuotaWidgetState(snapshot: entry.snapshot, at: entry.date)
     }
 
     /// Sayı yerine gösterilen kısa metin — bilinmeyen ve yenilenmiş hâller için.
     private var neutralText: String {
         switch state {
         case .renewed: return String(localized: "Dakikaların yenilendi")
-        case .unknown, .value: return String(localized: "Uygulamayı aç")
+        case .unknown, .known: return String(localized: "Uygulamayı aç")
         }
     }
 
     private var minutes: Int {
-        guard case let .value(snapshot) = state else { return 0 }
+        guard let snapshot = state.snapshot else { return 0 }
         return Int(snapshot.remainingMinutes.rounded(.down))
     }
 
     /// Ekrandaki sayı. Bilinmeyen değer için "0" değil tire: sıfır yazmak,
     /// bilmediğimiz bir şeyi "bitti" diye söylemek olurdu.
     private var minutesText: String {
-        guard case .value = state else { return "—" }
+        guard hasValue else { return "—" }
         return "\(minutes)"
     }
 
     private var fraction: Double {
-        guard case let .value(snapshot) = state else { return 0 }
-        return snapshot.fraction
+        state.snapshot?.fraction ?? 0
     }
 
-    /// Yalnızca BİLİNEN bir boş bakiye "boş". Bilinmeyen ya da yenilenmiş
-    /// hâlde kota bitti demek için elimizde bir veri yok.
+    /// Verinin SÖYLEDİĞİ boşluk ("dakika kalmadı" metni için). Bayat olsa da
+    /// sayı neyse metin onu söylüyor; bayatlığı ayrı satır belli ediyor.
     private var isEmpty: Bool {
-        guard case let .value(snapshot) = state else { return false }
-        return snapshot.isEmpty
+        state.snapshot?.isEmpty ?? false
     }
 
-    private var hasValue: Bool {
-        if case .value = state { return true }
-        return false
-    }
+    /// Kırmızı ve kilit yalnızca GÜNCEL olduğu bilinen boş bakiyede.
+    private var isConfirmedEmpty: Bool { state.isConfirmedEmpty }
+
+    private var isStale: Bool { state.isStale }
+
+    private var hasValue: Bool { state.snapshot != nil }
 
     /// Gösterilen sayının ait olduğu havuz. Etiketsiz bir rakam, kullanıcı
     /// modunu değiştirdiğinde sebepsiz zıplıyor gibi görünürdü.
     private var laneTitle: String { (entry.snapshot?.lane ?? .offline).title }
     /// Kayıt başlatılabilir mi.
     ///
-    /// Yalnızca BİLİNEN boş kota düğmeyi kapatıyor. Bilinmeyen ya da
-    /// yenilenmiş hâlde düğme açık: uygulama kaydı zaten kendi kota kapısından
-    /// geçiriyor, widget'ın bayat ya da eksik veriyle kilitlemesine gerek yok.
+    /// Yalnızca GÜNCEL olduğu bilinen boş kota düğmeyi kapatıyor. Bilinmeyen,
+    /// yenilenmiş ya da bayat hâlde düğme açık: uygulama kaydı zaten kendi
+    /// kota kapısından geçiriyor, widget'ın bayat ya da eksik veriyle
+    /// kilitlemesine gerek yok.
     ///
     /// Model kapısı da burada YOK: bu düğme mod belirtmeyen bir istek
     /// gönderiyor ve model yalnızca Zero-Cloud için şart. Bulutta çalışan,
     /// modeli bilerek indirmemiş kullanıcı gri ve açıklamasız bir düğme
     /// görüyordu. Model eksikse uyarıyı uygulama kendi kapısında veriyor;
     /// Kontrol Merkezi düğmesi de modele bakmıyor.
-    private var canRecord: Bool { !isEmpty }
-    /// Bilinmeyen hâlde renk, bakiye dolu varsayılarak değil nötr seçiliyor.
+    private var canRecord: Bool { state.canRecord }
+    /// Bilinmeyen ya da bayat hâlde renk, bakiye hakkında bir şey
+    /// söylemeyen nötr ton: bayat bir "az kaldı" kırmızısı da yanlış alarm.
     private var accent: Color {
-        hasValue
-            ? WidgetTheme.accent(for: fraction, isEmpty: isEmpty)
+        hasValue && !isStale
+            ? WidgetTheme.accent(for: fraction, isEmpty: isConfirmedEmpty)
             : WidgetTheme.primary
+    }
+
+    /// Büyük sayının rengi: kırmızı yalnızca güncel boş bakiyede, bayat
+    /// sayı soluk (okunuyor ama "şu an" iddiası taşımıyor).
+    private var numberColor: Color {
+        if isConfirmedEmpty { return WidgetTheme.error }
+        return isStale ? WidgetTheme.onSurfaceVariant : WidgetTheme.onSurface
     }
 
     var body: some View {
@@ -165,10 +165,12 @@ struct QuotaWidgetView: View {
         case .accessoryRectangular:
             rectangular
         case .accessoryInline:
-            if hasValue {
-                Text("\(minutes) dk kayıt")
-            } else {
+            if !hasValue {
                 Text(neutralText)
+            } else if isStale {
+                Text("\(minutes) dk · güncel değil")
+            } else {
+                Text("\(minutes) dk kayıt")
             }
         default:
             small
@@ -177,9 +179,10 @@ struct QuotaWidgetView: View {
 
     // MARK: Kilit ekranı — dairesel
 
+    /// Dairesel alanda metne yer yok; bayatlık simgeyle belli ediliyor.
     private var circular: some View {
         Gauge(value: fraction) {
-            Image(systemName: "mic.fill")
+            Image(systemName: isStale ? "clock.arrow.circlepath" : "mic.fill")
         } currentValueLabel: {
             Text(minutesText)
         }
@@ -202,9 +205,18 @@ struct QuotaWidgetView: View {
                 }
             }
             .font(.headline)
-            Text(laneTitle)
-                .font(.caption2)
-                .foregroundStyle(.secondary)
+            // Bayatken havuz adının yerine bu satır geliyor: kilit ekranında
+            // dördüncü satıra yer yok ve "hangi havuz"dan önce "bu sayı eski"
+            // bilinmeli.
+            Group {
+                if isStale {
+                    Text("Güncel değil")
+                } else {
+                    Text(laneTitle)
+                }
+            }
+            .font(.caption2)
+            .foregroundStyle(.secondary)
             if hasValue {
                 ProgressView(value: fraction)
                     .progressViewStyle(.linear)
@@ -230,7 +242,7 @@ struct QuotaWidgetView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(minutesText)
                     .font(.system(size: 40, weight: .semibold, design: .rounded))
-                    .foregroundStyle(isEmpty ? WidgetTheme.error : WidgetTheme.onSurface)
+                    .foregroundStyle(numberColor)
                     .contentTransition(.numericText())
                 Group {
                     if !hasValue {
@@ -243,9 +255,18 @@ struct QuotaWidgetView: View {
                 }
                 .font(.system(size: 12))
                 .foregroundStyle(WidgetTheme.onSurfaceVariant)
-                Text(laneTitle)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(WidgetTheme.onSurfaceVariant.opacity(0.7))
+                // Bayatlık, havuz adının satırında ve ondan daha belirgin
+                // renkte: düğmeye basmadan önce görülmesi gereken bilgi.
+                Group {
+                    if isStale {
+                        Text("Güncel değil")
+                            .foregroundStyle(WidgetTheme.error)
+                    } else {
+                        Text(laneTitle)
+                            .foregroundStyle(WidgetTheme.onSurfaceVariant.opacity(0.7))
+                    }
+                }
+                .font(.system(size: 10, weight: .medium))
             }
 
             // İnteraktif widget: uygulamayı açıp kayıt ekranını hazırlıyor.

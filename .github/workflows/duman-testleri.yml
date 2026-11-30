@@ -1,0 +1,153 @@
+name: On-device Smoke Tests
+
+# Cihaz içi motorun GERÇEK modelle duman testleri
+# (AuraVoiceTests/DumanTestleri.swift).
+#
+# NEDEN AYRI İŞ AKIŞI: her push'ta ~180 MB model indirmek ve Hugging Face'in
+# o anki erişilebilirliğine bağlı bir kırmızı üretmek ana CI'ı gürültülü
+# yapardı. Burada elle (Actions → "Run workflow") ve haftada bir koşuyor.
+# Ana iş akışında aynı testler ortam değişkeni olmadığı için "atlandı" görünür.
+#
+# Ne kanıtlıyor: llama adaptörünün gerçek bir GGUF'u yükleyip 512 jetonu aşan
+# istemi dilimlerle işlediği, üretim gramerinin gerçek örnekleyicide çalıştığı
+# ve WhisperKit'in paketli tokenizer + kurulum sicili yoluyla gerçek bir sesi
+# deşifre ettiği. Ne KANITLAMIYOR: cihazdaki hız/bellek ve ANE/Metal yolu —
+# simülatörde ikisi de CPU'da koşuyor.
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Pazartesi 04:17 UTC. Tam saat değil: GitHub tam saatlerde zamanlanmış
+    # işleri geciktirebiliyor.
+    - cron: "17 4 * * 1"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # ios-build.yml ile AYNI tutulmalı; gerekçe orada.
+  XCODE_VERSION: "26.3"
+
+jobs:
+  smoke:
+    name: Smoke (real models, iOS Simulator)
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: Show toolchain
+        run: xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Cache llama.xcframework
+        id: llama-cache
+        uses: actions/cache@v4
+        with:
+          path: Vendor/llama.xcframework
+          key: llama-xcframework-b10456-${{ hashFiles('Tools/fetch-llama.sh') }}
+
+      - name: Fetch llama.xcframework
+        if: steps.llama-cache.outputs.cache-hit != 'true'
+        run: bash Tools/fetch-llama.sh
+
+      # Commit'e sabitlenmiş, özetleri doğrulanan iki model. Adresler ve
+      # özetler betiğin başında; hepsi herkese açık, anahtar gerekmiyor.
+      - name: Fetch smoke-test models
+        run: python3 Tools/fetch-smoke-models.py "$RUNNER_TEMP/smoke-models"
+
+      # Konuşma sesi depoda tutulmuyor (ikili + lisans sorusu); macOS'un
+      # kendi konuşma sentezinden üretiliyor. Uygulamanın kaydettiği biçime
+      # (16 kHz, mono, 16 bit WAV) çevriliyor ki WhisperKit'e uygulamanın
+      # vereceği dosyanın aynısı gitsin. Cümle DumanTestleri.swift'te yazılı.
+      - name: Synthesize speech sample
+        run: |
+          DIR="$RUNNER_TEMP/smoke-models"
+          say -o "$DIR/speech.aiff" "Hello, this is a short test of the meeting recorder."
+          afconvert -f WAVE -d LEI16@16000 -c 1 "$DIR/speech.aiff" "$DIR/speech.wav"
+          rm -f "$DIR/speech.aiff"
+          afinfo "$DIR/speech.wav"
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Resolve simulator destination
+        id: sim
+        run: |
+          UDID=$(xcrun simctl list devices available --json \
+            | jq -r '[.devices[][] | select(.name | test("iPhone"))] | last | .udid')
+          if [ -z "$UDID" ] || [ "$UDID" = "null" ]; then
+            echo "Uygun iPhone simülatörü bulunamadı"
+            exit 1
+          fi
+          echo "Seçilen simülatör: $UDID"
+          echo "udid=$UDID" >> "$GITHUB_OUTPUT"
+
+      - name: Build for testing
+        run: |
+          xcodebuild build-for-testing \
+            -project AuraVoice.xcodeproj \
+            -scheme AuraVoice \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS=""
+
+      # Bütün paket koşuyor (yalnız duman suite'leri değil): `-only-testing`
+      # ile Swift Testing kimliği yanlış yazılırsa xcodebuild "0 test" ile
+      # YEŞİL döner. Onun yerine çıktı aşağıda denetleniyor.
+      #
+      # `TEST_RUNNER_` öneki: xcodebuild bu önekli değişkenleri öneki atarak
+      # test sürecine geçiriyor; simülatör host dosya sistemini gördüğü için
+      # runner'daki yol testten okunabiliyor.
+      - name: Test (with real models)
+        shell: bash
+        env:
+          TEST_RUNNER_AURA_SMOKE_MODELS_DIR: ${{ runner.temp }}/smoke-models
+        run: |
+          xcodebuild test-without-building \
+            -project AuraVoice.xcodeproj \
+            -scheme AuraVoice \
+            -destination "id=${{ steps.sim.outputs.udid }}" \
+            -testLanguage tr \
+            -testRegion TR \
+            -resultBundlePath smoke-results.xcresult \
+            -skipPackagePluginValidation \
+            -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGN_ENTITLEMENTS="" \
+            | tee smoke-test.log
+
+      # "Yeşil ama duman testleri hiç koşmadı" durumuna karşı: ortam
+      # değişkeni test sürecine ulaşmasaydı iki suite de "atlandı" olur ve
+      # xcodebuild yine başarılı döner. İki suite'in de "passed" satırı şart.
+      - name: Verify smoke suites actually ran
+        run: |
+          PASSED=$(grep -c -E 'Suite "Duman: [^"]*" passed' smoke-test.log || true)
+          echo "Gecen duman suite sayisi: $PASSED"
+          grep -E 'Duman: ' smoke-test.log || true
+          if [ "$PASSED" != "2" ]; then
+            echo "::error::Duman suite'leri kosmadi ya da atlandi (beklenen 2, gelen $PASSED). TEST_RUNNER_AURA_SMOKE_MODELS_DIR test surecine ulasmamis olabilir."
+            exit 1
+          fi
+
+      - name: Upload result bundle on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: xcresult-smoke
+          path: |
+            smoke-results.xcresult
+            smoke-test.log
+          retention-days: 5
+          if-no-files-found: ignore

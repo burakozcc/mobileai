@@ -145,10 +145,21 @@ public enum NoteSearch {
 
 public enum AuraModelContainer {
 
-    public static let schema = Schema([
-        NoteEntity.self,
-        TranscriptSegmentEntity.self
-    ])
+    /// Güncel şema sürümünden kurulan şema.
+    ///
+    /// Model listesi artık burada değil, `AuraSchemaV1.models` içinde: iki
+    /// ayrı liste olsaydı biri güncellenip diğeri unutulabilir ve konteyner
+    /// planda olmayan bir şemayla açılırdı. Yeni sürüm eklenince bu satır o
+    /// sürümü gösterecek şekilde değişir.
+    public static let schema = Schema(versionedSchema: AuraSchemaV1.self)
+
+    /// Konteynerin açılırken kullandığı göç planı. Bütün kurucular (disk,
+    /// bellek içi yedek, testler) aynı planı kullanıyor; testte sınanan yol
+    /// üretimdekiyle aynı kalsın diye. Hesaplanan özellik: saklı bir metatür
+    /// sabiti Swift 6'nın katı denetiminde Sendable sorusu açabiliyor.
+    public static var migrationPlan: any SchemaMigrationPlan.Type {
+        AuraMigrationPlan.self
+    }
 
     /// Uygulama genelinde tek konteyner. Disk açılamazsa (bozuk store, dolu
     /// disk) uygulamayı çökertmek yerine bellek içi moda düşeriz: kullanıcı
@@ -182,7 +193,11 @@ public enum AuraModelContainer {
             cloudKitDatabase: .none
         )
         do {
-            return try ModelContainer(for: schema, configurations: [diskConfig])
+            return try ModelContainer(
+                for: schema,
+                migrationPlan: migrationPlan,
+                configurations: [diskConfig]
+            )
         } catch {
             print("[AuraVoice] Kalıcı store açılamadı, bellek içi moda düşülüyor: \(error)")
             isEphemeral = true
@@ -193,7 +208,11 @@ public enum AuraModelContainer {
                 cloudKitDatabase: .none
             )
             // Bellek içi konteyner da açılamıyorsa kurtarılacak bir durum yok.
-            return try! ModelContainer(for: schema, configurations: [memoryConfig])
+            return try! ModelContainer(
+                for: schema,
+                migrationPlan: migrationPlan,
+                configurations: [memoryConfig]
+            )
         }
     }()
 
@@ -217,6 +236,7 @@ public enum AuraModelContainer {
     public static func inMemory() throws -> ModelContainer {
         try ModelContainer(
             for: schema,
+            migrationPlan: migrationPlan,
             configurations: [ModelConfiguration(schema: schema, isStoredInMemoryOnly: true)]
         )
     }
