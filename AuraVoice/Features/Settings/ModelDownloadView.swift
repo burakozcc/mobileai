@@ -92,6 +92,13 @@ public final class ModelDownloadViewModel {
         case verifying
         case installed
         case failed(String)
+        /// Bu cihaz modeli çalıştıramıyor; ilişkili değer kullanıcıya
+        /// gösterilen neden.
+        ///
+        /// Ayrı bir durum çünkü `.available` ile çizilseydi satır "İndir"
+        /// düğmesi gösterir, kullanıcı basar ve ancak o zaman (kurulumun
+        /// bellek kapısından) hata alırdı.
+        case unsupported(String)
     }
 
     public enum Kind: Equatable, Hashable, Sendable {
@@ -195,7 +202,10 @@ public final class ModelDownloadViewModel {
                 iconName: "brain.head.profile",
                 megabytes: OfflineModelManager.NeuralModel.approximateMegabytes,
                 state: currentState(for: .neuralSummarizer,
-                                    fallback: OfflineModelManager.isNeuralSummarizerReady() ? .installed : .available),
+                                    fallback: Self.neuralFallbackState(
+                                        isInstalled: OfflineModelManager.isNeuralSummarizerReady(),
+                                        isSupported: neuralInstaller.isSupportedOnThisDevice
+                                    )),
                 isRecommended: false
             )
         ]
@@ -221,6 +231,49 @@ public final class ModelDownloadViewModel {
         )
     }
 
+    /// Nöral satırın diskten türetilen durumu.
+    ///
+    /// Sıra önemli: kurulu model, cihaz desteklemese bile "kurulu" görünmeli
+    /// ki kullanıcı silip yerini geri alabilsin. Destek yoksa satır indirme
+    /// sunmuyor; neden, kurulumun fırlattığı hatayla AYNI cümle — iki yerde
+    /// iki farklı açıklama okunmasın.
+    static func neuralFallbackState(isInstalled: Bool, isSupported: Bool) -> RowState {
+        if isInstalled { return .installed }
+        guard isSupported else {
+            return .unsupported(
+                String(localized: "Bu cihazın belleği Gelişmiş Özetleyici için yetersiz; en az 6 GB bellek gerekir.")
+            )
+        }
+        return .available
+    }
+
+    /// Önceki süreçte başlatılıp sistemin sürdürdüğü nöral indirmeyi ekrana bağlar.
+    ///
+    /// Uygulama 1,28 GB'lık indirme sürerken kapatılıp açıldığında indirme
+    /// arka plan oturumunda devam ediyor, ama satır yalnız diskteki kayda
+    /// baktığı için "İndir" gösteriyordu. Kullanıcı indirmenin sürdüğünü
+    /// bilmiyor, ilerlemeyi ancak yeniden "İndir"e basınca görüyordu.
+    ///
+    /// `download` yolu kullanılıyor çünkü kurulum süren göreve KATILIYOR
+    /// (`NeuralModelDownloader.start`): ilerleme, doğrulama, hata ve iptal
+    /// aynı tek yoldan akıyor; ikinci bir izleme yolu yazılmıyor.
+    ///
+    /// `refresh` içinde değil, yalnız ekran açılışında çağrılıyor: `refresh`
+    /// her indirme bitişinde ve iptal temizliğinde de koşuyor; orada bir daha
+    /// sormak gereksiz oturum sorgusu olurdu.
+    public func adoptInFlightDownloads() async {
+        let kind = Kind.neuralSummarizer
+        // Bu süreçte başlatılmış (ya da temizliği süren) indirme varsa zaten
+        // görünüyor; kapı kapalıyken katılmak ikinci bekleyen yaratırdı.
+        guard gate.canStart(kind), tasks[kind] == nil else { return }
+        guard let row = rows.first(where: { $0.kind == kind }), row.state == .available else { return }
+        guard await neuralInstaller.hasDownloadInFlight() else { return }
+        // Sorgu sırasında kullanıcı "İndir"e basmış olabilir; kapı yeniden
+        // denetleniyor (`download` kendisi de denetliyor, bu erken çıkış).
+        guard gate.canStart(kind) else { return }
+        download(kind)
+    }
+
     /// Sürmekte olan indirmenin ilerlemesini ve BAŞARISIZ durumu koru.
     ///
     /// `.failed` korunmazsa satır sessizce "İndir"e dönüyordu: kullanıcının
@@ -238,7 +291,9 @@ public final class ModelDownloadViewModel {
             return fallback == .installed ? fallback : existing
         case .verifying:
             return existing
-        case .available, .installed:
+        case .available, .installed, .unsupported:
+            // Destek kararı her tazelemede yeniden hesaplanıyor; eski
+            // değeri taşımanın anlamı yok.
             return fallback
         }
     }
@@ -423,7 +478,11 @@ public struct ModelDownloadView: View {
         }
         .navigationTitle("Cihaz İçi Modeller")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await viewModel.refresh() }
+        .task {
+            await viewModel.refresh()
+            // Satırlar kurulduktan SONRA: katılma kararı satırın durumuna bakıyor.
+            await viewModel.adoptInFlightDownloads()
+        }
         .alert(
             "İndirme sorunu",
             isPresented: Binding(
@@ -624,6 +683,23 @@ public struct ModelDownloadView: View {
                     .lineLimit(2)
                     .frame(maxWidth: 180, alignment: .trailing)
             }
+
+        case .unsupported(let reason):
+            // Düğme YOK: basılabilen ama her seferinde hata veren bir "İndir"
+            // kullanıcıyı denemeye davet ederdi. Neden satırın içinde kalıcı.
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(String(localized: "DESTEKLENMİYOR"))
+                    .font(AuraFont.labelCaps)
+                    .tracking(AuraFont.labelCapsTracking)
+                    .foregroundStyle(AuraTheme.onSurfaceVariant)
+                Text(reason)
+                    .font(AuraFont.labelCaps)
+                    .foregroundStyle(AuraTheme.onSurfaceVariant)
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(3)
+                    .frame(maxWidth: 180, alignment: .trailing)
+            }
+            .accessibilityElement(children: .combine)
 
         case .verifying:
             HStack(spacing: 6) {

@@ -357,3 +357,98 @@ struct ArayuzPlanCatalogTests {
         }
     }
 }
+
+// MARK: - Nöral özetleyici satırı
+
+@MainActor
+@Suite("Arayüz: nöral özetleyici satırının durumu")
+struct ArayuzNeuralRowStateTests {
+
+    @Test("Desteklenmeyen cihazda satır indirme sunmuyor")
+    func unsupportedDeviceOffersNoDownload() {
+        // Eskiden satır her cihazda `.available` çiziliyordu: kullanıcı
+        // "İndir"e basıyor ve ancak o zaman bellek hatası alıyordu.
+        let state = ModelDownloadViewModel.neuralFallbackState(isInstalled: false, isSupported: false)
+        guard case let .unsupported(reason) = state else {
+            Issue.record("Beklenen .unsupported, gelen \(state)")
+            return
+        }
+        #expect(!reason.isEmpty)
+    }
+
+    @Test("Kurulu model, cihaz desteklemese de kurulu görünüyor")
+    func installedWinsOverUnsupported() {
+        // Aksi halde kullanıcı diskteki 1,28 GB'ı silecek menüyü göremezdi.
+        #expect(ModelDownloadViewModel.neuralFallbackState(isInstalled: true, isSupported: false) == .installed)
+    }
+
+    @Test("Destekleyen cihazda kurulu değilse indirilebilir")
+    func supportedAndMissingIsAvailable() {
+        #expect(ModelDownloadViewModel.neuralFallbackState(isInstalled: false, isSupported: true) == .available)
+        #expect(ModelDownloadViewModel.neuralFallbackState(isInstalled: true, isSupported: true) == .installed)
+    }
+}
+
+// MARK: - Paywall erişilebilirliği
+
+@Suite("Arayüz: plan maddesinin VoiceOver değeri")
+struct ArayuzPlanFeatureAccessibilityTests {
+
+    @Test("Dahil olan ve olmayan madde farklı, doğru yönde okunuyor")
+    func inclusionValueFollowsFlag() {
+        let included = PlanFeature(id: "a", text: "Özellik", isIncluded: true)
+        let excluded = PlanFeature(id: "b", text: "Özellik", isIncluded: false)
+
+        // Ters bağlanma, VoiceOver kullanıcısına planı tam tersi anlatırdı.
+        #expect(included.inclusionAccessibilityValue == String(localized: "Planda dahil"))
+        #expect(excluded.inclusionAccessibilityValue == String(localized: "Planda dahil değil"))
+        #expect(included.inclusionAccessibilityValue != excluded.inclusionAccessibilityValue)
+    }
+}
+
+// MARK: - Detaydan dönüş
+
+@MainActor
+@Suite("Arayüz: panel detaydan dönünce tazeleniyor")
+struct ArayuzDashboardReloadTests {
+
+    @Test("reloadNotes depodaki değişikliği listeye ve aylık dakikaya taşıyor")
+    func reloadNotesPicksUpRepositoryChanges() async throws {
+        let suite = "aura.arayuz.reload.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+
+        let repository = InMemoryNoteRepository()
+        let viewModel = DashboardViewModel(
+            quotaManager: QuotaManager(
+                storage: InMemoryQuotaStorage(
+                    offlineSeconds: 600, onlineSeconds: 600, bootstrapped: true
+                )
+            ),
+            repository: repository,
+            launchInbox: RecordingLaunchInbox(defaults: defaults),
+            defaults: defaults,
+            cloudAvailability: { false }
+        )
+        #expect(viewModel.notes.isEmpty)
+
+        // Detay ekranının yaptığı şeyin yerine geçiyor: depo, görünüm
+        // modelinin haberi olmadan değişti (yeniden işleme sonucu hazır not).
+        let note = NoteSummary(
+            title: "Yeniden işlendi",
+            durationSeconds: 180,
+            mode: .offlineZeroCloud,
+            template: .meetingNotes,
+            summaryMarkdown: "### Özet",
+            rawTranscript: "metin",
+            processingState: .ready
+        )
+        _ = await repository.insert(note)
+
+        await viewModel.reloadNotes()
+
+        #expect(viewModel.notes.map(\.id) == [note.id])
+        // 180 sn hazır not → 3 dakika.
+        #expect(abs(viewModel.minutesUsedThisMonth - 3.0) < 0.001)
+    }
+}

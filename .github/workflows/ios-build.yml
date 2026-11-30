@@ -74,12 +74,16 @@ jobs:
 
       # llama.xcframework depoda tutulmuyor (25 MB ikili). Etikete gore
       # cache'leniyor; yalnizca ilk kosu 286 MB indiriyor.
+      # Anahtarda betigin ozeti de var: fetch-llama.sh'deki sha256 pini (veya
+      # etiket) degistiginde eski onbellek ISABET ederse betik hic kosmaz ve
+      # yeni pin hic sinanmaz. Betik degisince anahtar degisir, onbellek
+      # iskalar, indirme + sha256 dogrulamasi gercekten calisir.
       - name: Cache llama.xcframework
         id: llama-cache
         uses: actions/cache@v4
         with:
           path: Vendor/llama.xcframework
-          key: llama-xcframework-b10456
+          key: llama-xcframework-b10456-${{ hashFiles('Tools/fetch-llama.sh') }}
 
       - name: Fetch llama.xcframework
         if: steps.llama-cache.outputs.cache-hit != 'true'
@@ -120,6 +124,7 @@ jobs:
       # xcpretty runner imajında garanti değil — çıktıyı ham bırakıyoruz ki
       # derleme hatası yerine boru hattı hatası almayalım.
       - name: Build for testing
+        id: build
         run: |
           xcodebuild build-for-testing \
             -project AuraVoice.xcodeproj \
@@ -178,6 +183,51 @@ jobs:
             -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGN_ENTITLEMENTS=""
+
+      # Gizlilik manifestleri (App Store "privacy manifest" sarti). Ana uygulama
+      # ve widget uzantisi AYRI paketler; uzantinin manifesti ana uygulamanin-
+      # kini kapsamiyor, bu yuzden ikisi ayri ayri araniyor.
+      #
+      # NEDEN TEST'TEN SONRA: bu adim kirmizi olabilir; derlemeden hemen sonra
+      # olsaydi bir manifest hatasi testleri HIC kosturmazdi. `if` ile, testler
+      # kirmizi olsa bile derleme basariliysa yine kosuyor.
+      #
+      # Ciddiyet ayrimi:
+      #  - Dosya VAR ama `plutil -lint` gecmiyor -> HATA. Bozuk plist kesin kusur.
+      #  - Ana uygulama manifesti YOK -> HATA. project.yml'de `AuraVoice` kaynak
+      #    kokunun altinda (AuraVoice/Resources/PrivacyInfo.xcprivacy).
+      #  - Widget manifesti YOK -> UYARI. project.yml'de AuraVoiceWidget kaynak
+      #    kokunun altinda duruyor ama ayri bir `resources` satiri yok; XcodeGen'in
+      #    `.xcprivacy` uzantisini Copy Bundle Resources'a koydugu bu depoda hic
+      #    olculmedi. Ilk yesil kosuda "Widget manifesti pakette" goruldukten
+      #    sonra bu dal HATA'ya yukseltilmeli.
+      - name: Verify privacy manifests
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: |
+          APP=$(find ~/Library/Developer/Xcode/DerivedData -type d -name "AuraVoice.app"                   -path "*Debug-iphonesimulator*" | head -1)
+          if [ -z "$APP" ]; then
+            echo "::error::AuraVoice.app bulunamadi"
+            exit 1
+          fi
+          FAIL=0
+          MAIN="$APP/PrivacyInfo.xcprivacy"
+          if [ -f "$MAIN" ]; then
+            plutil -lint "$MAIN" || { echo "::error::Ana uygulama manifesti gecersiz plist"; FAIL=1; }
+          else
+            echo "::error::Ana uygulama manifesti pakette yok: $MAIN"
+            FAIL=1
+          fi
+          APPEX="$APP/PlugIns/AuraVoiceWidget.appex"
+          WIDGET="$APPEX/PrivacyInfo.xcprivacy"
+          if [ ! -d "$APPEX" ]; then
+            echo "::warning::Widget uzantisi uygulamaya gomulmemis: $APPEX"
+          elif [ -f "$WIDGET" ]; then
+            plutil -lint "$WIDGET" || { echo "::error::Widget manifesti gecersiz plist"; FAIL=1; }
+            echo "Widget manifesti pakette."
+          else
+            echo "::warning::Widget manifesti pakette yok: $WIDGET"
+          fi
+          exit $FAIL
 
       - name: Upload result bundles on failure
         if: failure()

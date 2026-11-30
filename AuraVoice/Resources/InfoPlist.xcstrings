@@ -108,60 +108,6 @@
           }
         }
       }
-    },
-    "NSSpeechRecognitionUsageDescription": {
-      "comment": "iOS konuşma tanıma izni diyaloğunda görünen gerekçe.",
-      "extractionState": "manual",
-      "localizations": {
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "يُستخدم التعرف على الكلام في التفريغ النصي للصوت الذي تسجّله."
-          }
-        },
-        "bn": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "আপনার রেকর্ডিং ট্রান্সক্রিপ্টে রূপান্তর করে সারসংক্ষেপ তৈরি করার জন্য আমরা স্পিচ রেকগনিশন ব্যবহার করি। অফলাইন মোডে এই রূপান্তর সম্পূর্ণ আপনার ডিভাইসেই হয়।"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "We use speech recognition to turn the audio you record into a searchable transcript."
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Usamos el reconocimiento de voz para transcribir tus grabaciones y generar resúmenes a partir del texto. En el modo Zero-Cloud, la transcripción se hace en tu dispositivo."
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nous utilisons la reconnaissance vocale afin de convertir vos enregistrements en transcription écrite et d’en générer un résumé. En mode Zero-Cloud, cette conversion se fait entièrement sur votre appareil."
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "आपकी रिकॉर्डिंग का ट्रांसक्रिप्ट और सारांश बनाने के लिए हम स्पीच रिकग्निशन से ऑडियो को टेक्स्ट में बदलते हैं। ऑफ़लाइन मोड में यह पूरी तरह आपके डिवाइस पर होता है।"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Kaydettiğin sesi metne dönüştürmek için konuşma tanıma kullanılıyor."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "我们使用语音识别，将你录制的会议和通话转录为文字，用于生成可搜索的记录和摘要。"
-          }
-        }
-      }
     }
   },
   "version": "1.0"

@@ -138,7 +138,8 @@ public struct CloudLLMClient: Sendable {
     ///
     /// ARAYÜZ dilinde, deşifrenin dilinde değil: "Not" bölümü uygulamanın
     /// kullanıcıya söylediği şey ve başlığı da arayüz dilinde. Eskiden
-    /// deşifre dilindeki `SummaryLanguage.truncationNotice` kullanılıyordu;
+    /// deşifre dilindeki `SummaryLanguage.truncationNotice` kullanılıyordu
+    /// (o alan artık kaldırıldı);
     /// o metin `_( … )_` sarmalıyla geliyor ve `SummaryDocument` onu hiçbir
     /// görünümün çizmediği `meta` alanına atıyordu — kesilmiş özet ekranda
     /// tam gibi görünüyordu.

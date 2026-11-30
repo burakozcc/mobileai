@@ -434,6 +434,158 @@ struct QuotaSyncServiceTests {
         let (quota, _) = makeQuota()
         #expect(QuotaSyncService.makeDefault(quota: quota, route: .userProvidedKey) == nil)
     }
+
+    @Test("Senkron Keychain'deki kurulum kimliğini gönderiyor")
+    func sendsPersistentInstallationID() async throws {
+        // Eskiden `identifierForVendor` gidiyordu: yeniden kurulumda değişiyor,
+        // Keychain'deki sayaç ise kalıyordu. Kimlik artık sayaçla aynı depoda.
+        let bodies = BodyRecorder()
+        MockURLProtocol.setHandler { request in
+            bodies.append(bodyData(request))
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    okResponse(offlineBalance: 900, offlineAccepted: 300,
+                               onlineBalance: 600, onlineAccepted: 0))
+        }
+        defer { MockURLProtocol.setHandler(nil) }
+
+        let (quota, _) = makeQuota()
+        try quota.deductUsage(durationSeconds: 300, lane: .offline, now: epoch)
+
+        let store = InMemoryCredentialStore()
+        store.setSessionToken("oturum-jetonu")
+        let service = QuotaSyncService(
+            quota: quota,
+            baseURL: URL(string: "https://proxy.auravoice.test")!,
+            store: store,
+            session: MockURLProtocol.makeSession(),
+            installationID: QuotaInstallationID(
+                storage: InMemoryInstallationIDStorage(id: "kurulum-123"),
+                generate: { "OLMAMALI" }
+            )
+        )
+
+        let outcome = await service.sync(now: epoch)
+
+        #expect(outcome == .synced(reportedSeconds: 300))
+        // Saklı kimlik gitti; üretici hiç çağrılmadı.
+        #expect(bodies.deviceIds() == ["kurulum-123"])
+    }
+
+    @Test("Kurulum kimliği okunamıyorsa istek yapılmıyor ve sayaç duruyor")
+    func unreadableInstallationIDSkipsRequest() async throws {
+        // Kilitli Keychain'de geçici bir kimlikle gitmek, aynı sayacı sunucuya
+        // yeni bir cihaz adıyla göstermek olurdu.
+        let bodies = BodyRecorder()
+        MockURLProtocol.setHandler { request in
+            bodies.append(bodyData(request))
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    okResponse(offlineBalance: 900, offlineAccepted: 300,
+                               onlineBalance: 600, onlineAccepted: 0))
+        }
+        defer { MockURLProtocol.setHandler(nil) }
+
+        let (quota, _) = makeQuota()
+        try quota.deductUsage(durationSeconds: 300, lane: .offline, now: epoch)
+
+        let idStorage = InMemoryInstallationIDStorage(readsFail: true)
+        let store = InMemoryCredentialStore()
+        store.setSessionToken("oturum-jetonu")
+        let service = QuotaSyncService(
+            quota: quota,
+            baseURL: URL(string: "https://proxy.auravoice.test")!,
+            store: store,
+            session: MockURLProtocol.makeSession(),
+            installationID: QuotaInstallationID(storage: idStorage, generate: { "gecici" })
+        )
+
+        let outcome = await service.sync(now: epoch)
+
+        guard case .failed = outcome else {
+            Issue.record("Okunamayan kimlikte senkron .failed dönmeliydi: \(outcome)")
+            return
+        }
+        #expect(bodies.deviceIds().isEmpty)
+        #expect(quota.unreportedSeconds(.offline) == 300)
+        // Okunamayan depoya yeni kimlik YAZILMADI.
+        idStorage.setReadsFail(false)
+        #expect(idStorage.readInstallationIDState() == .missing)
+    }
+}
+
+// MARK: - Kurulum kimliği
+
+@Suite("Kota kurulum kimliği")
+struct QuotaInstallationIDTests {
+
+    @Test("İlk çağrı üretip saklıyor, sonrakiler aynısını dönüyor")
+    func generatesOnceThenReuses() {
+        let storage = InMemoryInstallationIDStorage()
+
+        let first = QuotaInstallationID(storage: storage, generate: { "kurulum-A" })
+        #expect(first.resolve() == "kurulum-A")
+
+        // Yeniden kurulumun benzeri: yeni bir örnek, AYNI depo. Üretici farklı
+        // değer verse de saklı kimlik dönmeli.
+        let second = QuotaInstallationID(storage: storage, generate: { "kurulum-B" })
+        #expect(second.resolve() == "kurulum-A")
+        #expect(storage.readInstallationIDState() == .found("kurulum-A"))
+    }
+
+    @Test("Okunamayan depoda yeni kimlik üretilmiyor")
+    func unreadableDoesNotGenerate() {
+        let storage = InMemoryInstallationIDStorage(id: "kurulum-A", readsFail: true)
+        let identity = QuotaInstallationID(storage: storage, generate: { "kurulum-B" })
+
+        #expect(identity.resolve() == nil)
+
+        // Kilit açılınca eski kimlik yerinde.
+        storage.setReadsFail(false)
+        #expect(identity.resolve() == "kurulum-A")
+    }
+
+    @Test("Saklanamayan kimlik döndürülmüyor")
+    func unwritableReturnsNil() {
+        // Saklanamayan kimlik bir sonraki çağrıda yine değişirdi; sunucu her
+        // senkronda "yeni cihaz" görürdü.
+        let storage = InMemoryInstallationIDStorage(writesFail: true)
+        let identity = QuotaInstallationID(storage: storage, generate: { "kurulum-A" })
+
+        #expect(identity.resolve() == nil)
+        #expect(storage.readInstallationIDState() == .missing)
+    }
+
+    @Test("Eklemeyi kaybeden çağrı öbürünün kimliğini benimsiyor")
+    func losingInsertAdoptsExisting() {
+        // İlk okuma "yok" dedi, ama ekleme anında başka bir çağrı kimliği
+        // yazmıştı. Kendi ürettiğini değil, saklı olanı dönmeli.
+        let storage = RacingInstallationIDStorage(winner: "kurulum-kazanan")
+        let identity = QuotaInstallationID(storage: storage, generate: { "kurulum-kaybeden" })
+
+        #expect(identity.resolve() == "kurulum-kazanan")
+    }
+}
+
+/// İlk okumada boş görünen, eklemeyi ise "zaten var" diye reddeden depo —
+/// iki eşzamanlı ilk çağrının yarışını taklit ediyor.
+private final class RacingInstallationIDStorage: InstallationIDStorage, @unchecked Sendable {
+
+    private let lock = NSLock()
+    private let winner: String
+    private var reads = 0
+
+    init(winner: String) {
+        self.winner = winner
+    }
+
+    func readInstallationIDState() -> InstallationIDReadState {
+        lock.lock(); defer { lock.unlock() }
+        reads += 1
+        return reads == 1 ? .missing : .found(winner)
+    }
+
+    func insertInstallationID(_ id: String) -> Bool {
+        false
+    }
 }
 
 // MARK: - Test yardımcı tipleri
@@ -463,6 +615,16 @@ private final class BodyRecorder: @unchecked Sendable {
                 }
             }
             return out
+        }
+    }
+
+    /// Her gövdedeki `deviceId`.
+    func deviceIds() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return bodies.compactMap { data in
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            else { return nil }
+            return object["deviceId"] as? String
         }
     }
 }

@@ -21,6 +21,18 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
         // "bilinmiyor" göstermesini engelliyor.
         NetworkMonitor.shared.start()
 
+        // Önceki süreçte başlamış nöral model indirmesini (1,28 GB) sahiplen.
+        // Arka plan oturumu aynı kimlikle yeniden kurulmadıkça sistem süren
+        // görevi bu sürece bağlamıyor: `isRunning` false kalıyor, kullanıcı
+        // "İndir"e yeniden basınca ikinci bir 1,28 GB indirme başlıyordu; inen
+        // dosya da teslim edilecek delegate bulamıyordu. Erken çağrılıyor ki
+        // Ayarlar açılmadan, uygulama ön plandayken biten indirme de yerine
+        // taşınsın. Çağrı ucuz ve senkron dönüyor (görev listesi oturumun
+        // kendi kuyruğunda geliyor); oturum `lazy` ve kilit altında kurulduğu
+        // için `handleEventsForBackgroundURLSession` yolundaki ikinci çağrı
+        // ikinci bir oturum yaratmıyor, sahiplenilen görevi de değiştirmiyor.
+        NeuralModelDownloader.shared.reattachBackgroundSession()
+
         Task.detached(priority: .utility) {
             // Eskiden burada var olmayan bir JSON deposundan "göç" çağrılıyordu;
             // o dosyayı yazan kod hiç olmadı ve çağrı kaldırıldı.

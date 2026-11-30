@@ -155,7 +155,6 @@ public struct SummaryLanguage: Sendable, Equatable {
     public var decisionsTitle: String { vocabulary.decisions }
     public var ownerHint: String { vocabulary.ownerHint }
     public var speakerPrefix: String { vocabulary.speakerPrefix }
-    public var truncationNotice: String { vocabulary.truncationNotice }
     public var actionsTitle: String { vocabulary.actions }
     public var emptyNotice: String { vocabulary.emptyNotice }
 
@@ -238,8 +237,10 @@ public struct SummaryVocabulary: Sendable, Equatable {
     /// Deşifrenin İÇİNDE görünüyor, dolayısıyla arayüz dilinde değil KAYDIN
     /// dilinde olmalı — tıpkı bölüm başlıkları gibi.
     public let speakerPrefix: String
-    /// Bulut özeti jeton sınırına takıldığında sonuna eklenen not.
-    public let truncationNotice: String
+    // `truncationNotice` burada YOK, bilerek: kesilme notu artık arayüz
+    // dilinde (`CloudLLMClient.truncationNote`) — uygulamanın kullanıcıya
+    // söylediği bir şey, kaydın içeriği değil. Sözlükte kalan ölü alan,
+    // sekiz dilde bakımı gereken ama hiçbir yerde okunmayan metin demekti.
     /// `%ld` dakika yerine geçiyor. (`%d` C'de 32 bit bekliyor; Swift `Int`
     /// 64 bit gönderiyor.) Yerel ayar verilmediği için rakamlar ASCII kalıyor.
     public let metaFormat: String
@@ -285,7 +286,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "Özetlenecek konuşma bulunamadı.",
         ownerHint: "sorumlu",
         speakerPrefix: "Konuşmacı",
-        truncationNotice: "_(Özet jeton sınırına takıldı ve kısaltıldı.)_",
         metaFormat: "Cihaz içi · %ld dk"
     )
 
@@ -301,7 +301,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "No speech found to summarize.",
         ownerHint: "owner",
         speakerPrefix: "Speaker",
-        truncationNotice: "_(The summary reached the token limit and was truncated.)_",
         metaFormat: "On-device · %ld min"
     )
 
@@ -317,7 +316,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "No se ha detectado voz para resumir.",
         ownerHint: "responsable",
         speakerPrefix: "Hablante",
-        truncationNotice: "_(El resumen ha alcanzado el límite de tokens y se ha truncado.)_",
         metaFormat: "En el dispositivo · %ld min"
     )
 
@@ -333,7 +331,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "Aucune parole à résumer n’a été détectée.",
         ownerHint: "responsable",
         speakerPrefix: "Intervenant",
-        truncationNotice: "_(Le résumé a atteint la limite de jetons et a été tronqué.)_",
         metaFormat: "Sur l’appareil · %ld min"
     )
 
@@ -349,7 +346,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "لم يُعثر على كلام لتلخيصه.",
         ownerHint: "المسؤول",
         speakerPrefix: "المتحدث",
-        truncationNotice: "_(بلغ الملخص حد الرموز فتم اختصاره.)_",
         metaFormat: "على الجهاز · %ld د"
     )
 
@@ -365,7 +361,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "सारांश बनाने के लिए कोई बातचीत नहीं मिली।",
         ownerHint: "ज़िम्मेदार",
         speakerPrefix: "वक्ता",
-        truncationNotice: "_(सारांश टोकन सीमा तक पहुँच गया और छोटा कर दिया गया।)_",
         metaFormat: "ऑन-डिवाइस · %ld मिनट"
     )
 
@@ -381,7 +376,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "সারাংশ তৈরি করার মতো কোনও কথা পাওয়া যায়নি।",
         ownerHint: "দায়িত্বপ্রাপ্ত",
         speakerPrefix: "বক্তা",
-        truncationNotice: "_(সারাংশ টোকেন সীমায় পৌঁছানোয় সংক্ষিপ্ত করা হয়েছে।)_",
         metaFormat: "ডিভাইসেই · %ld মিনিট"
     )
 
@@ -397,7 +391,6 @@ public struct SummaryVocabulary: Sendable, Equatable {
         emptyNotice: "未找到可供摘要的语音内容。",
         ownerHint: "负责人",
         speakerPrefix: "说话人",
-        truncationNotice: "_（已达到 Token 上限，摘要已截断。）_",
         metaFormat: "设备端 · %ld 分钟"
     )
 

@@ -366,6 +366,27 @@ public final class DashboardViewModel {
         await refresh()
     }
 
+    /// Not detayından dönüşte çağrılır — yalnız detayın değiştirebildikleri.
+    ///
+    /// `refresh` burada fazla: takvim taraması, bildirim yeniden planlama ve
+    /// sunucu senkronu, bir notu açıp kapatmakla değişmiyor. Detay ise notu
+    /// yeniden işleyebiliyor (durum + başlık değişir, kota düşer), görev
+    /// işaretleyebiliyor ya da silebiliyor; bunlar olmadan liste eski kartı,
+    /// halka eski bakiyeyi gösteriyordu.
+    public func reloadNotes() async {
+        // Kota yerel okuma; yeniden işleme dakika düşmüş olabilir. Widget da
+        // aynı sayıyı göstersin diye yayınlanıyor (değişmediyse yazılmıyor).
+        reloadQuota()
+        publishSnapshot()
+
+        do {
+            notes = try await repository.all()
+            minutesUsedThisMonth = try await repository.minutesUsedThisMonth()
+        } catch {
+            errorMessage = String(localized: "Kayıtlar okunamadı: \(error.localizedDescription)")
+        }
+    }
+
     /// Ön plana her dönüşte çağrılır — kota, notlar ve toplantılar tazelenir.
     public func refresh() async {
         isSyncing = true
@@ -677,13 +698,19 @@ public final class DashboardViewModel {
     private func publishSnapshot() {
         // `isOfflineModelReady` çağıranlarda zaten okundu; varsayılan argüman
         // aynı JSON okuma + dosya kontrolünü MainActor'da tekrarlardı.
+        //
+        // Yenileme tarihi AÇIKÇA bu görünüm modelinin yöneticisinden geçiliyor:
+        // varsayılan argüman `QuotaManager.shared`'ı okuyor. Bakiye enjekte
+        // edilen yöneticiden, tarih paylaşılandan gelseydi (testler, önizleme)
+        // widget iki farklı kaynağın karışımını gösterirdi.
         QuotaSnapshotPublisher.publish(
             lane: activeLane,
             offlineRemainingMinutes: offlineRemainingMinutes,
             offlinePlanMinutes: offlinePlanMinutes,
             onlineRemainingMinutes: onlineRemainingMinutes,
             onlinePlanMinutes: onlinePlanMinutes,
-            offlineAvailable: isOfflineModelReady
+            offlineAvailable: isOfflineModelReady,
+            nextRenewalAt: quotaManager.nextRenewalDate()
         )
     }
 

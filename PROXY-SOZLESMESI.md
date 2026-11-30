@@ -330,7 +330,7 @@ her dönüşte tetikleniyor.
 #### `POST /v1/quota/sync`
 
 ```json
-→ { "deviceId": "…",
+→ { "deviceId": "3F2A9C1E-…",
     "offline": { "consumedSeconds": 4320.0 },
     "online":  { "consumedSeconds": 1800.0 },
     "periodStartMs": 1760000000000 }
@@ -354,7 +354,9 @@ sunucunun bakiyesini tam plana çevirirdi. Normalleştirme cihaz saatine
 dayandığı için kesin değil; doğru değeri göndermek sunucunun işi.
 
 **`consumedSeconds` KÜMÜLATİF, delta değil.** Cihaz "bugüne kadar toplam şu
-kadar harcadım" diyor. Sunucu bakiyeyi `verilen − bildirilen` olarak hesaplıyor.
+kadar harcadım" diyor. Sunucu bakiyeyi `verilen − bildirilen` olarak hesaplıyor
+— "verilen" yalnızca PLAN dakikası, bilet dakikası değil; kesin formül
+aşağıda ("`balanceSeconds` yalnızca PLAN kovası").
 
 Bu, sözleşmenin en önemli maddesi ve §2.1'in doğrudan sonucu: istemci
 408/409/429/5xx kodlarında ve zaman aşımında aynı isteği toplam üç kez
@@ -364,34 +366,104 @@ sayaçta tekrar zararsız — **sunucu gördüğü en yüksek değeri saklamalı
 toplama yapmamalı.
 
 Sayacın geri gitmesi **alacak affı sayılmamalı**: sunucu kendi yüksek su
-seviyesini koruyup düşük geleni yok saymalı. Sayaç ancak Keychain silinince
-geri gider (cihaz sıfırlanmış ya da başka bir cihaza yedekten dönülmüş —
-öğeler `…ThisDeviceOnly` olduğu için yedekle taşınmıyor).
+seviyesini koruyup düşük geleni yok saymalı.
 
-**Yeniden kurulum sayacı geri götürmüyor; cihaz kimliğini değiştiriyor.**
-Sayaç Keychain'de duruyor (`KeychainQuotaStorage`) ve iOS'ta Keychain öğeleri
-uygulama silinince **kalıyor**. `deviceId` ise bugün `identifierForVendor`
-(`DeviceSubject.current()`) ve yeniden kurulumda değişebiliyor. Yani gerçek
-durum şu: **aynı ömür boyu sayaç yeni bir `deviceId` altında gelir.** Sunucu
-yüksek su seviyesini `deviceId` başına tutup hesabın tüketimini cihazların
-toplamı olarak hesaplarsa aynı tüketimi iki kez sayar ve kullanıcı dakika
-kaybeder.
+#### `deviceId`: kalıcı kurulum kimliği
 
-Kalıcı çözüm istemcide: sayaçla aynı ömre sahip, Keychain'de saklanan
-rastgele bir kurulum kimliği `deviceId` olarak gönderilmeli (§10). O gelene
-kadar sunucu, bir hesapta **sıfırdan büyük sayaçla ilk kez görünen** bir
-`deviceId`'yi bu durumun olası işareti saymalı ve onu kendiliğinden toplama
-katmamalı.
+`deviceId` **Keychain'de saklanan rastgele bir kurulum kimliği** (UUID). İlk
+senkronda üretilip saklanıyor, sonra hep aynısı gidiyor. Donanıma ya da
+kullanıcıya bağlı bir bilgi taşımıyor. Kaynak: `QuotaInstallationID.swift`,
+`QuotaSyncService.makeDefault`.
 
-`deviceId` değeri `"unknown-device"` olabilir (`identifierForVendor`
-alınamadığında). Farklı cihazlar bu aynı değeri gönderebilir; sunucu onu tekil
-bir cihaz kimliği saymamalı.
+Kimlik **sayaçla aynı yerde** duruyor: aynı Keychain servisi
+(`com.auravoice.quota`), aynı erişim sınıfı
+(`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). İkisinin ömrü bu yüzden
+aynı:
+
+| Olay | Sayaç | `deviceId` |
+|---|---|---|
+| Uygulama güncellemesi | aynı | aynı |
+| Uygulamayı silip yeniden kurma | **aynı** — Keychain öğeleri uygulama silinince kalıyor | **aynı** |
+| Cihazı sıfırlama / yedekten **başka** cihaza dönme | sıfırdan başlar — öğeler `…ThisDeviceOnly`, yedekle taşınmıyor | **yeni** |
+
+Bu belgenin önceki sürümü yeniden kurulumun sayacı geri götürdüğünü yazıyordu;
+**yanlıştı**. Yeniden kurulum sayaca dokunmuyor. Asıl sorun tersiydi: eskiden
+`deviceId` yeniden kurulumda değişebilen `identifierForVendor` idi, yani aynı
+ömür boyu sayaç yeni bir `deviceId` altında gelebiliyordu. Kimlik artık sayaçla
+birlikte yaşayıp birlikte silindiği için bu durum kalktı.
+
+Sunucu için sonuçları:
+
+- **Yüksek su seviyesini `(hesap, deviceId)` başına tut**, hesabın tüketimini
+  cihazların toplamı olarak hesapla. Normal işleyişte aynı sayaç iki
+  `deviceId` altında gelmiyor; toplam çift saymıyor.
+- **Aynı `deviceId` altında sayacın düşmesi** normal işleyişte olmuyor.
+  Gelirse yukarıdaki kural geçerli: yok say, yüksek su seviyesini koru.
+- **Yeni `deviceId` sıfırdan başlayan sayaç demek.** Sıfırlanan ya da başka
+  cihaza taşınan kurulum yeni kimlikle ve küçük bir sayaçla gelir; bu bir
+  alacak affı değil, yeni bir cihazdır.
+- Kimlik okunamıyorsa (cihaz ilk kilit açılışından önce, Keychain arızası) ya
+  da saklanamıyorsa istemci **isteği hiç göndermiyor**; geçici bir kimlikle
+  gitmiyor. Sayaç kümülatif olduğu için bir sonraki denemede kayıpsız gidiyor.
+  `"unknown-device"` gibi bir yer tutucu senkronda artık **gönderilmiyor**.
+- **Geçiş yok.** İstemci bugüne kadar hiçbir senkron göndermedi (proxy adresi
+  tanımlı değil, §2), dolayısıyla `identifierForVendor` ile kaydedilmiş bir
+  sunucu durumu yok.
+- `deviceId` **bilet `subject`'i değil** (§6). Bilet konusu bugün hâlâ
+  `identifierForVendor` (`DeviceSubject.current()`); sunucu ikisinin eşit
+  olduğunu varsaymamalı.
 
 **`acceptedConsumedSeconds`** sunucunun aldığını onayladığı değer. Cihaz bunu
 "bildirildi" işareti olarak saklıyor; aradaki fark bir sonraki senkronda
 tekrar gidiyor. Sunucu **gönderilenden büyük bir değer dönmemeli** — istemci
 büyük geleni kırpıyor (`QuotaManager.apply`), çünkü onaylanmamış tüketimin
 kaydımızdan silinmesi alacağı kaybetmek olurdu.
+
+#### `balanceSeconds` yalnızca PLAN kovası — bilet dakikası ayrı
+
+Cihazda her havuzun **iki kovası** var (`QuotaManager.swift` başı):
+
+| Kova | Ne | Kim değiştiriyor |
+|---|---|---|
+| **Plan** | Aylık plan dakikası | Dönem sınırında plan değerine **eşitleniyor** (birikmiyor, `renewIfNeeded`); plan değişince iki plan arasındaki fark kadar oynuyor (`setPlan`); senkronda sunucunun `balanceSeconds` değeri yazılıyor (`apply`); harcandıkça azalıyor |
+| **Ek** | İmzalı biletle gelen dakika (§6, `addMinutes`) | **Yalnızca harcandıkça azalıyor.** Senkron, yenileme ve plan değişimi ona dokunmuyor |
+
+Bundan sunucuyu bağlayan üç kural çıkıyor:
+
+1. **Yanıttaki `balanceSeconds` yalnızca plan kovasının bakiyesi.** İstemci
+   onu plan kovasına yazıyor; ek kovayı olduğu gibi bırakıyor. Kullanıcının
+   gördüğü toplam `plan + ek`.
+2. **Senkron isteğinde bilet yok** — ne bilet kimlikleri ne bilet dakikası
+   toplamı. Sunucu, düzenlediği biletlerin dakikasını `balanceSeconds`'ı
+   hesaplarken **"verilen" toplamına katmamalı.** Katarsa bilet dakikası iki
+   kez sayılır: bir kez cihazın ek kovasında, bir kez de plan kovasına yazılan
+   bakiyenin içinde. Bilet bozdurulmuş mu, sunucu bunu senkrondan öğrenemez
+   (bozdurma tamamen cihazda, §6).
+3. **Sayaç bilet dakikasıyla ödenen tüketimi de içeriyor.** Düşüm önce plan
+   kovasından, o bitince ek kovadan yapılıyor; `consumedSeconds` ise hangi
+   kovadan ödendiğine bakmadan **toplam** süre kadar ilerliyor
+   (`QuotaManager.deductUsage`). Bu yüzden plan bakiyesi dönem içi tüketimden
+   **sıfırın altına inmeden** hesaplanmalı ve eksi kalan kısım **borç olarak
+   taşınmamalı** — ne sonraki döneme ne de başka bir yere. Bir dönemde plan
+   dakikasını aşan tüketimi zaten bilet ödedi.
+
+   ```
+   dönemİçiTüketim = bildirilenSayaç − dönemBaşındakiSayaç
+   balanceSeconds  = max(0, planDakikası × 60 − dönemİçiTüketim)
+   ```
+
+   Örnek: plan 20 dk, bozdurulmuş bilet 45 dk. Kullanıcı dönemde 50 dk
+   harcıyor; cihaz 20'sini plandan, 30'unu biletten düşüyor, sayaç 3000 sn
+   ilerliyor. Sunucu `max(0, 1200 − 3000) = 0` dönmeli; cihazın ek kovasında
+   15 dk kalıyor. Sunucu −1800 sn'yi borç olarak taşısaydı kullanıcının
+   sonraki ayın plan dakikası, biletle zaten ödenmiş tüketim yüzünden
+   eksilirdi.
+
+   Bilinen belirsizlik: sayaç zaman damgası taşımıyor. Dönem sınırından
+   **önce** çevrimdışı harcanıp sınırdan **sonra** bildirilen tüketim,
+   sunucuda yeni dönemin tüketimi gibi görünür; cihaz ise onu eski dönemin
+   plan kovasından düşmüştü. Kapatmak istemcide sınır anındaki sayacı da
+   göndermeyi gerektirir; bugün yapılmıyor.
 
 #### İki havuzun sayacı farklı güvenilirlikte
 
@@ -452,7 +524,7 @@ aura.ticket.v2|<id>|<subject>|<plan>|<lane>|<milliminutes>|<issuedAtMs>|<expires
 | Alan | Anlam |
 |---|---|
 | `id` | Tekil kimlik (nonce). Tekrar kullanımı defter engelliyor. |
-| `subject` | Biletin geçerli olduğu cihaz/hesap. `*` = her cihaz (**yalnızca geliştirme**). |
+| `subject` | Biletin geçerli olduğu cihaz/hesap. `*` = her cihaz (**yalnızca geliştirme**). Cihaz tarafında bugün `identifierForVendor` (`DeviceSubject.current()`) — senkronun `deviceId`'siyle (§5.3) **aynı değer değil**. |
 | `plan` | Plan etiketi — kayıt ve destek için, doğrulamada rol oynamaz. |
 | `lane` | `offline` \| `online` — dakikanın yazılacağı havuz |
 | `milliminutes` | `Int64((dakika * 1000).rounded())` |
@@ -476,6 +548,14 @@ Sürüm dizgesi imzalanan gövdenin parçası olduğu için v1 bilet artık geç
 
 `lane` alanının **varsayılanı yok**: eksikse bilet bozuk sayılıyor. Sunucunun
 söylemediği bir havuzu uydurmak, yarı zamanlı yanlış olurdu.
+
+### Bilet dakikası nereye gidiyor
+
+Bozdurulan biletin dakikası `lane` havuzunun **ek kovasına** yazılıyor
+(`QuotaManager.addMinutes`), plan kovasına değil. Aylık yenileme, plan
+değişimi ve senkron ek kovaya dokunmuyor; dakika yalnızca harcandıkça
+azalıyor. Senkron isteği bilet bilgisi taşımıyor; sunucu bilet dakikasını
+`balanceSeconds` hesabına katmamalı (§5.3).
 
 ### İstemci tarafındaki savunmalar
 
@@ -595,10 +675,10 @@ POST /v1/session
 ```
 
 Karara bağlanması gerekenler: jeton ömrü, yenileme (401 alınca sessiz yenileme
-mi, kullanıcıya mı sorulacak), ve cihaz kimliği. Bugünkü `deviceId`
-(`identifierForVendor`) yeniden kurulumda değişebiliyor, Keychain'deki kota
-sayacı ise değişmiyor (§5.3); jeton akışı da aynı kalıcı kurulum kimliğini
-kullanmalı.
+mi, kullanıcıya mı sorulacak), ve cihaz kimliği. Senkron artık Keychain'de
+saklanan kalıcı kurulum kimliğini gönderiyor (`QuotaInstallationID`, §5.3);
+jeton akışı da `identifierForVendor` yerine **aynı** kimliği kullanmalı ki
+sunucu jetonu ve sayacı aynı cihaza bağlayabilsin.
 
 ### 8.2 Bilet dağıtımı
 
@@ -637,8 +717,8 @@ Sunucu geldiğinde uygulamada şunlar gerekiyor:
 - `project.yml` → `Info.plist` içine `AuraCloudProxyBaseURL` eklenmesi.
 - `AuraTicketPublicKey`'in doldurulması.
 - Oturum jetonu akışının yazılması (§8.1) — **bugün hiç yok**.
-- Senkron için Keychain'de saklanan kalıcı kurulum kimliği (§5.3) — bugün
-  `deviceId` yeniden kurulumda değişebilen `identifierForVendor`.
+- ~~Senkron için Keychain'de saklanan kalıcı kurulum kimliği (§5.3)~~ —
+  **yazıldı** (`QuotaInstallationID`; sayaçla aynı Keychain servisi).
 - ~~`cloudQuotaExhausted` hatasının eklenmesi ve yedeklenemez sayılması
   (§7.1)~~ — **yazıldı** (402).
 - ~~İş kimliği başlıkları (§2.2)~~ — **yazıldı**.

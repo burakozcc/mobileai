@@ -38,8 +38,10 @@ dSYM'leri atıyor.
 `llama.framework` uygulamaya gömülüp imzalandığı için bayt sayısı tek başına
 yeterli bir kanıt değildi. Pin, GitHub release API'sinin bildirdiği özetten
 alındı (betiğin başında yazılı); zip elle indirilip özetlenmedi, yani pin ilk
-gerçek indirmede sınanmış olacak. CI önbelleği etikete bağlı olduğu için
-önbellek ıskalanana kadar betik CI'da hiç koşmuyor.
+gerçek indirmede sınanmış olacak. CI önbelleğinin anahtarı etiketle birlikte
+betiğin özetini de taşıyor: pin ya da etiket değiştiğinde önbellek ıskalıyor ve
+indirme + sha256 doğrulaması gerçekten koşuyor. Betik değişmediği sürece
+önbellek isabet ediyor ve betik CI'da koşmuyor.
 
 Testler:
 
@@ -143,6 +145,16 @@ olmayan bir işlem için ücretli kotasını yakıyordu. `QuotaLane` bakiyeyi ha
 başına tutuyor; ortak olan tek şey DÖNEM (iki havuz aynı takvim sınırında
 yenileniyor, kullanıcı iki yenileme tarihi ezberlemesin diye).
 
+**Her havuzda iki kova var: plan ve ek.** Plan kovası aylık dakika; dönem
+sınırında plan değerine eşitleniyor (birikmiyor), plan değişince farkı kadar
+oynuyor, senkronda sunucunun dediği yazılıyor. Ek kova imzalı biletle gelen
+dakika; yenileme, plan değişimi ve senkron ona dokunmuyor, yalnızca
+harcandıkça azalıyor. Düşüm önce plan kovasından yapılıyor — o zaten dönem
+sonunda yanacak. Eskiden ikisi tek alandaydı ve ayın 29'unda bozdurulan bilet
+iki gün sonraki yenilemede siliniyordu. Kurallar `QuotaManager.swift`
+başında ve testli; bilet yolu sunucu olmadığı için üretimde kapalı ve hiçbiri
+cihazda doğrulanmadı.
+
 Faturalanan havuz, isteğin modu değil işi GERÇEKTEN yapan motorunki: bulut
 isteği cihaz içi motora düştüğünde dakika cihaz içi havuzdan iniyor. İmzalı
 dakika biletinde de havuz alanı var ve kanonik gövdenin parçası — cihaz,
@@ -241,7 +253,9 @@ python3 Tools/verify-new-symbols.py --base origin/main
 doğrulamıyor. En pahalısı biçim belirteci uyuşmazlığı: kaynakta `%lld`,
 çeviride `%@` kalmışsa `String(format:)` tamsayıyı işaretçi sanır ve uygulama
 **yalnızca o dilde** çöker — test ettiğimiz dilde hiç görünmez. Ayrıca eksik
-dil ve katalogda karşılığı olmayan anahtar denetleniyor.
+dil, katalogda karşılığı olmayan anahtar ve birden çok sayısal belirteçli
+anahtarda düz çoğul varyantı (`%lld/%lld` — çoğul biçimin hangi sayıya göre
+seçileceği belirsiz; Xcode yalnız uyarı veriyor) denetleniyor.
 
 Betik iki API'nin gerçek farkını taşıyor ve bu fark tahmin değil, kataloğun
 kendisinden okundu: `String(localized:)` literal `%` işaretini olduğu gibi
@@ -280,15 +294,19 @@ başına bilinen kusurlar [DURUM-VE-PLAN.md](DURUM-VE-PLAN.md) içinde.
 | Alan | Kanıt |
 |---|---|
 | Kayıt (AVAudioEngine, 16 kHz mono, `.voiceChat` oturumu, kesinti gözlemcisi) | Yalnız derleniyor; donanım AEC'nin devreye girdiği doğrulanmadı |
+| Kesinti kurtarma: sistem kesintisi, rota/format değişimi (kulaklık, Bluetooth), medya servisleri sıfırlanması, disk yazma hatası — motor yeni girişle yeniden kuruluyor, kurulamazsa kayıt nedeni gösterilerek duraklatılıyor | Yalnız derleniyor; bu senaryoların hiçbiri cihazda üretilmedi (simülatör üretmiyor) |
+| Kayıt kurtarma: kayıt SIRASINDA ölen oturumun (çökme, jetsam) sesi açılışta WAV başlığı onarılıp `.failed` not olarak kurtarılıyor | Başlık onarımı ve nota bağlama testli; yarım kapanan WAV'ın gerçekte hangi hâlde kaldığı cihazda görülmedi |
+| Başarısız notun not detayından yeniden işlenmesi (bulut notunu cihaz içinde deneme seçeneğiyle) | Testli (sahte motor); görünüm yalnız derleniyor, cihazda görülmedi |
+| Arama: bütün arşivde başlık + özet + transkript, aksan ve İ/ı duyarsız, depoda dilim dilim | Testli (SwiftData bellek içi + bellek içi depo); büyük arşivde hız ölçülmedi |
 | Dalga formu | Dönüşümler testli; canlı görünüm yalnız derleniyor |
 | Offline motor: çıkarımsal özetleme (sekiz dilde ipucu tabloları) | Testli |
 | Offline motor: WhisperKit ASR, paketlenmiş tokenizer, Türkçe için large-v3-turbo | Yalnız derleniyor |
 | Nöral cihaz içi özetleyici (llama.cpp + Qwen3.5-2B Q4_K_M, map-reduce, GBNF) | Boru hattı sahte üreticiyle testli; llama adaptörü ve gerçek model hiç koşmadı |
 | Nöral model indirme akışı (arka plan `URLSession`, 1,28 GB, yalnız Wi-Fi) | Yalnız derleniyor |
-| Konuşmacı ayrıştırma (SpeakerKit / Pyannote v4), iki modda da | Konuşmacı–segment eşleştirme testli; SpeakerKit adaptörü ve kurulumu yalnız derleniyor |
+| Konuşmacı ayrıştırma (SpeakerKit / Pyannote v4), iki modda da; model kurulumda gerçekten indiriliyor, işleme sırasında ağa çıkılmıyor | Konuşmacı–segment eşleştirme ve kurulum/işleme model kaynağı ayrımı testli; SpeakerKit adaptörü yalnız derleniyor, indirme cihazda hiç koşmadı |
 | Online motor (Groq Whisper + Anthropic özetleme, cihaz içi yedek) | Testli (sahte ağ); Kapalı — proxy ve oturum jetonu yok |
 | Uzun kayıt yüklemesi (AAC sıkıştırma + bindirmeli parçalama) | Parça planlama ve dikme testli; AAC kodlama ve çok parçalı yükleme hiç koşmadı |
-| İki havuzlu kota (cihaz içi / bulut) + aylık yenileme | Testli; Keychain deposu imzasız CI'da koşmuyor |
+| İki havuzlu kota (cihaz içi / bulut), her havuzda plan + ek (bilet) kovası, aylık yenileme | Testli; Keychain deposu imzasız CI'da koşmuyor; cihazda doğrulanmadı |
 | Çevrimdışı tüketimin sunucuyla uzlaştırılması (`QuotaSyncService`) | Testli; Kapalı — proxy ve oturum jetonu yok |
 | Ed25519 imzalı dakika biletleri + tekrar kullanım defteri | Testli; Kapalı — `AuraTicketPublicKey` boş |
 | Kurumsal anahtar iletimi (sunucuya, cihazda saklanmadan) | Testli; Kapalı — sunucu yok |
@@ -301,7 +319,7 @@ başına bilinen kusurlar [DURUM-VE-PLAN.md](DURUM-VE-PLAN.md) içinde.
 | Not detayı: bölümler, işaretlenebilir görevler, transkript akordeonu | Özet belgesi ayrıştırma testli; görünüm yalnız derleniyor |
 | Model indirme ekranı, ayarlar, onboarding | Yalnız derleniyor |
 | Sekiz dilde yerelleştirme (tr, en, zh-Hans, hi, es, fr, ar, bn) | Katalog denetimi CI kapısı; sekiz `.lproj`un pakete girdiği CI'da ölçülüyor |
-| Gizlilik manifestleri (uygulama + widget), ikon, asset katalogu | Yalnız derleniyor; CI paketin yalnız `.lproj` klasörlerini listeliyor, iki manifestin `.app` / `.appex` içine girdiği henüz ölçülmedi |
+| Gizlilik manifestleri (uygulama + widget), ikon, asset katalogu | CI iki manifestin `.app` / `.appex` içinde varlığını ve `plutil -lint`ini denetliyor (widget eksikse yalnız uyarı); ilk koşunun sonucu henüz görülmedi |
 | GitHub Actions CI (gerçek `xcodebuild` + test) | Yalnız Debug + simülatör; Release ve gerçek cihaz dilimi hiç derlenmedi |
 
 ## Kalanlar

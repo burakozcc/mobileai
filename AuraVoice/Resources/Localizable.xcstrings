@@ -1958,67 +1958,19 @@
       }
     },
     "%lld/%lld aksiyon tamamlandı": {
-      "comment": "Tamamlanan aksiyon sayacı. `taskProgress` -> `(done: Int, total: Int)` (satır 34) olduğu için her iki belirteç de %lld — doğrulandı. Çoğul kuralı gereken diller (ar 6 biçim, hi/bn/es/fr) için katalogda plural variation kurulmalı.",
+      "comment": "Tamamlanan aksiyon sayacı. `taskProgress` -> `(done: Int, total: Int)` olduğu için her iki belirteç de %lld — doğrulandı. BİLEREK düz metin (plural variation YOK): iki sayısal belirteçli anahtarda çoğul biçimin hangi sayıya göre seçileceği belirsiz (Xcode uyarısı) ve 'n/m' kesri dilbilgisel olarak sayıdan bağımsız okunuyor. Tools/verify-localizations.py bu durumu hata sayıyor.",
       "extractionState": "manual",
       "localizations": {
         "ar": {
-          "variations": {
-            "plural": {
-              "few": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "اكتمل %lld/%lld من الإجراءات"
-                }
-              },
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "اكتمل %lld/%lld من الإجراءات"
-                }
-              },
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "اكتمل %lld/%lld من الإجراءات"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "اكتمل %lld/%lld من الإجراءات"
-                }
-              },
-              "two": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "اكتمل %lld/%lld من الإجراءات"
-                }
-              },
-              "zero": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "اكتمل %lld/%lld من الإجراءات"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "اكتمل %lld/%lld من الإجراءات"
           }
         },
         "bn": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld/%lld করণীয় সম্পন্ন"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld/%lld করণীয় সম্পন্ন"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld/%lld করণীয় সম্পন্ন"
           }
         },
         "en": {
@@ -2028,69 +1980,21 @@
           }
         },
         "es": {
-          "variations": {
-            "plural": {
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld/%lld acciones completadas"
-                }
-              },
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld/%lld acción completada"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%lld/%lld acciones completadas"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld/%lld acciones completadas"
           }
         },
         "fr": {
-          "variations": {
-            "plural": {
-              "many": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld/%2$lld actions terminées"
-                }
-              },
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld/%2$lld action terminée"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld/%2$lld actions terminées"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld/%2$lld actions terminées"
           }
         },
         "hi": {
-          "variations": {
-            "plural": {
-              "one": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld/%2$lld एक्शन आइटम पूरा हुआ"
-                }
-              },
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "%1$lld/%2$lld एक्शन आइटम पूरे हुए"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "%1$lld/%2$lld एक्शन आइटम पूरे हुए"
           }
         },
         "tr": {
@@ -2100,15 +2004,9 @@
           }
         },
         "zh-Hans": {
-          "variations": {
-            "plural": {
-              "other": {
-                "stringUnit": {
-                  "state": "translated",
-                  "value": "已完成 %1$lld/%2$lld 项待办"
-                }
-              }
-            }
+          "stringUnit": {
+            "state": "translated",
+            "value": "已完成 %1$lld/%2$lld 项待办"
           }
         }
       }
@@ -7869,6 +7767,60 @@
           "stringUnit": {
             "state": "translated",
             "value": "在设备上处理"
+          }
+        }
+      }
+    },
+    "DESTEKLENMİYOR": {
+      "comment": "Cihaz İçi Modeller ekranında, cihazın çalıştıramadığı modelin satırındaki büyük harfli durum etiketi (İndir düğmesinin yerinde).",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "غير مدعوم"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "সমর্থিত নয়"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NOT SUPPORTED"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NO COMPATIBLE"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "NON PRIS EN CHARGE"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "समर्थित नहीं"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "DESTEKLENMİYOR"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不支持"
           }
         }
       }
@@ -15487,6 +15439,60 @@
         }
       }
     },
+    "Offline modda ses ve metin cihazdan çıkmaz": {
+      "comment": "Ayarlar > Hakkında bölümündeki gizlilik satırının alt yazısı. Kota senkronu sayaç gönderdiği için 'veri' değil, yalnız ses ve metin vaat ediliyor.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "في الوضع دون اتصال لا يغادر الصوت والنص جهازك"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "অফলাইন মোডে অডিও ও লেখা ডিভাইস থেকে বের হয় না"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "In Offline mode audio and text never leave your device"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En el modo sin conexión el audio y el texto no salen del dispositivo"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "En mode hors ligne, l’audio et le texte ne quittent pas l’appareil"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ऑफ़लाइन मोड में ऑडियो और टेक्स्ट डिवाइस से बाहर नहीं जाते"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Offline modda ses ve metin cihazdan çıkmaz"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "离线模式下，音频和文字不会离开你的设备"
+          }
+        }
+      }
+    },
     "Offline modda sesin telefondan hiç çıkmaz. Bunun için modeli bir kez indirmen gerekiyor — sonrasında internet olmadan da çalışır.": {
       "comment": "Baslik altindaki aciklama paragrafi",
       "extractionState": "manual",
@@ -15591,60 +15597,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "离线模式下，转录和摘要完全在你的设备上完成。音频和文本不会发送到任何服务器 — 即使在飞行模式下也能使用。"
-          }
-        }
-      }
-    },
-    "Offline modda veri cihazdan çıkmaz": {
-      "comment": "Hakkında bölümündeki satır alt yazısı",
-      "extractionState": "manual",
-      "localizations": {
-        "ar": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "في الوضع دون اتصال لا تغادر البيانات جهازك"
-          }
-        },
-        "bn": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "অফলাইন মোডে ডেটা ডিভাইস থেকে বের হয় না"
-          }
-        },
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "In Offline mode data never leaves your device"
-          }
-        },
-        "es": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En el modo sin conexión los datos no salen del dispositivo"
-          }
-        },
-        "fr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "En mode hors ligne, les données ne quittent pas l’appareil"
-          }
-        },
-        "hi": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ऑफ़लाइन मोड में डेटा डिवाइस से बाहर नहीं जाता"
-          }
-        },
-        "tr": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Offline modda veri cihazdan çıkmaz"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "离线模式下数据不会离开设备"
           }
         }
       }
@@ -15969,6 +15921,114 @@
           "stringUnit": {
             "state": "translated",
             "value": "在“面板”标签页中，用录音按钮录制第一场会议。"
+          }
+        }
+      }
+    },
+    "Planda dahil": {
+      "comment": "Abonelik ekranında plan maddesinin VoiceOver değeri: özellik bu plana dahil.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "مُضمَّن في الخطة"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "প্ল্যানে অন্তর্ভুক্ত"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Included in plan"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Incluido en el plan"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Inclus dans l’offre"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "प्लान में शामिल"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Planda dahil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "包含在方案中"
+          }
+        }
+      }
+    },
+    "Planda dahil değil": {
+      "comment": "Abonelik ekranında plan maddesinin VoiceOver değeri: özellik bu plana dahil değil.",
+      "extractionState": "manual",
+      "localizations": {
+        "ar": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "غير مُضمَّن في الخطة"
+          }
+        },
+        "bn": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "প্ল্যানে অন্তর্ভুক্ত নয়"
+          }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Not included in plan"
+          }
+        },
+        "es": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No incluido en el plan"
+          }
+        },
+        "fr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Non inclus dans l’offre"
+          }
+        },
+        "hi": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "प्लान में शामिल नहीं"
+          }
+        },
+        "tr": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Planda dahil değil"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不包含在方案中"
           }
         }
       }

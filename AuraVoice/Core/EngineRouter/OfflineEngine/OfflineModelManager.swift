@@ -258,7 +258,22 @@ public actor OfflineModelManager {
 
     // MARK: - Kurulum
 
+    /// Varyant başına SÜREN indirme. Bkz. `install(variant:progress:)`.
+    private let installFlights = SingleFlight<Installation>()
+
     /// Modeli indirir ve kurulum kaydına yazar. Zaten kuruluysa doğrudan döner.
+    ///
+    /// AYNI varyant için ikinci çağrı yeni bir indirme BAŞLATMIYOR, süren
+    /// indirmeye katılıyor. Neden: iki indirme aynı klasöre yazıyordu
+    /// (`speechArtifacts` varyanta göre, çağrıya göre değil). Biri hata ya da
+    /// iptalle bittiğinde `discardIncompleteSpeechDownload` ötekinin yarım
+    /// dosyalarını — hatta tamamlanmak üzere olan indirmesini — siliyordu;
+    /// sicile henüz yazılmadığı için "kurulu" guard'ı onu koruyamıyordu.
+    /// Aktör yalıtımı bunu engellemiyor: `WhisperKit.download` beklenirken
+    /// aktör yeniden girişe açık.
+    ///
+    /// Katılan çağıran ilerleme almıyor (indirme başlatanın geri çağrısına
+    /// bağlı); yalnız sonunda 1.0 görüyor.
     @discardableResult
     public func install(
         variant: WhisperKitEngine.Variant,
@@ -267,6 +282,26 @@ public actor OfflineModelManager {
 
         if let existing = Self.installations().first(where: { $0.variant == variant.rawValue }) {
             progress?(1.0)
+            return existing
+        }
+
+        let record = try await installFlights.run(key: variant.rawValue) {
+            try await self.performInstall(variant: variant, progress: progress)
+        }
+        progress?(1.0)
+        return record
+    }
+
+    /// Asıl indirme + sicil yazımı. Varyant başına aynı anda EN FAZLA bir
+    /// kez çalışıyor (`installFlights`).
+    private func performInstall(
+        variant: WhisperKitEngine.Variant,
+        progress: (@Sendable (Double) -> Void)?
+    ) async throws -> Installation {
+
+        // Yeniden bakılıyor: `install`'daki denetimle bu satır arasında
+        // önceki bir uçuş bitip sicile yazmış olabilir.
+        if let existing = Self.installations().first(where: { $0.variant == variant.rawValue }) {
             return existing
         }
 
@@ -308,7 +343,6 @@ public actor OfflineModelManager {
         records.append(record)
         try persist(records)
 
-        progress?(1.0)
         return record
     }
 
@@ -416,5 +450,89 @@ public actor OfflineModelManager {
         formatter.allowedUnits = [.useMB, .useGB]
         formatter.countStyle = .file
         return formatter.string(fromByteCount: bytes)
+    }
+}
+
+// MARK: - Tekil uçuş
+
+/// Aynı anahtar için SÜREN işi tekilleştirir: ikinci çağıran yeni iş
+/// başlatmaz, süren işin sonucunu bekler.
+///
+/// Ayrı bir tip, çünkü `OfflineModelManager.install` gerçek dizine ve
+/// WhisperKit'e bağlı; tekilleştirme kuralı burada sahte bir işle test
+/// edilebiliyor.
+///
+/// İPTAL KURALI: iş, onu bekleyen HERKES iptal edince iptal ediliyor. İlk
+/// çağıranın iptali tek başına yetseydi, ikinci ekranın (ya da kapanan bir
+/// görünüm modelinin `deinit`'inin) iptali ötekinin indirmesini öldürürdü.
+/// İptal edilen bekleyici iş bitene kadar bekliyor (iş sürerken dönerse
+/// çağıranı yarım dosyaları temizlemeye davet etmiş olurdu) ve sonuç ne olursa
+/// olsun `CancellationError` alıyor — iptal edilmiş bir çağıranın
+/// "başarılı" sonuçla devam edip doğrulama/temizlik yapması istenmiyor.
+actor SingleFlight<Value: Sendable> {
+
+    private struct Flight {
+        let id: UUID
+        let task: Task<Value, any Error>
+        var waiters: Int
+    }
+
+    private var flights: [String: Flight] = [:]
+
+    /// Süren iş sayısı (testler okuyor).
+    var activeCount: Int { flights.count }
+
+    /// Anahtardaki işi bekleyen çağıran sayısı (testler okuyor: ikinci
+    /// çağıranın GERÇEKTEN katıldığını görmeden kapıyı açmamak için).
+    func waiterCount(for key: String) -> Int { flights[key]?.waiters ?? 0 }
+
+    func run(
+        key: String,
+        operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
+
+        // İptal edilmiş ama henüz BİTMEMİŞ bir işe katılmak yeni çağıranı
+        // haksız yere `CancellationError`la döndürürdü; yanına ikinci bir iş
+        // başlatmak ise tam da kapatılan çakışmayı (aynı klasöre iki yazar)
+        // geri getirirdi. O yüzden ölmekte olan işin bitmesi bekleniyor.
+        while let dying = flights[key], dying.task.isCancelled {
+            _ = await dying.task.result
+            if flights[key]?.id == dying.id { flights[key] = nil }
+        }
+
+        let flight: Flight
+        if var existing = flights[key] {
+            existing.waiters += 1
+            flights[key] = existing
+            flight = existing
+        } else {
+            flight = Flight(id: UUID(), task: Task { try await operation() }, waiters: 1)
+            flights[key] = flight
+        }
+
+        let id = flight.id
+        let task = flight.task
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: {
+            Task { await self.release(key: key, id: id) }
+        }
+
+        // İş bitti: kaydı ilk dönen bekleyici siliyor. Kimlik denetimi,
+        // arada başlamış YENİ bir işin kaydını silmemek için.
+        if flights[key]?.id == id { flights[key] = nil }
+
+        if Task.isCancelled { throw CancellationError() }
+        return try result.get()
+    }
+
+    /// İptal edilen bekleyiciyi düşer; kimse kalmadıysa işi iptal eder.
+    private func release(key: String, id: UUID) {
+        guard var flight = flights[key], flight.id == id else { return }
+        flight.waiters -= 1
+        if flight.waiters <= 0 {
+            flight.task.cancel()
+        }
+        flights[key] = flight
     }
 }

@@ -348,6 +348,10 @@ public enum DeviceSubject {
     /// bilet düzenliyor. Kalıcı bir donanım kimliği kullanmak ise hem App
     /// Store kurallarına hem de gizlilik duruşumuza aykırı olurdu.
     ///
+    /// Kota SENKRONU bunu KULLANMIYOR (`QuotaInstallationID`): senkronun
+    /// kimliği Keychain'deki sayaçla aynı ömürde olmalı, bu değer ise yeniden
+    /// kurulumda değişebiliyor. Bilet için değişmesi zararsız, sayaç için değil.
+    ///
     /// `UIDevice` ana aktöre bağlı olduğu için bu çağrı da öyle — kurulum
     /// zaten uygulama açılışında ana aktörde yapılıyor.
     @MainActor

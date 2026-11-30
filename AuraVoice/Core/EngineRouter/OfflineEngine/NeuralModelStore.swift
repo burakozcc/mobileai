@@ -65,8 +65,13 @@ public extension OfflineModelManager {
         at url: URL = neuralModelURL,
         expectedBytes: Int = NeuralModel.expectedBytes
     ) -> Bool {
-        guard let values = try? url.resourceValues(forKeys: [.fileSizeKey]),
-              let size = values.fileSize
+        // `url.resourceValues` DEĞİL: o sonuç URL nesnesinde önbelleğe
+        // alınıyor ve aynı URL üzerinden dosya büyüdükten sonra bile eski
+        // boyutu döndürüyor. CI bunu yakaladı — yarım dosyayı gördükten sonra
+        // tam dosyayı "yarım" saymıştı. `attributesOfItem` her seferinde diske
+        // soruyor.
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.intValue
         else { return false }
         return size == expectedBytes
     }

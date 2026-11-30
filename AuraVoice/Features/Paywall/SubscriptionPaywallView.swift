@@ -363,7 +363,9 @@ public struct SubscriptionPaywallView: View {
                     .fixedSize(horizontal: false, vertical: true)
 
                 if let detail = feature.detail {
-                    Text(detail.uppercased())
+                    // Parametresiz `uppercased()` yerel ayardan bağımsız:
+                    // Türkçe'de "işledin" → "IŞLEDIN" çıkıyordu.
+                    Text(AuraFormat.caps(detail))
                         .font(AuraFont.labelCaps)
                         .tracking(AuraFont.labelCapsTracking)
                         .foregroundStyle(feature.isHighlighted ? AuraTheme.primary : AuraTheme.onSurfaceVariant)
@@ -373,6 +375,11 @@ public struct SubscriptionPaywallView: View {
             Spacer(minLength: 0)
         }
         .opacity(feature.isIncluded ? 1 : 0.5)
+        // Dahil/dahil değil yalnız simge şekli ve soluklukla anlatılıyordu;
+        // VoiceOver ikisini de okumuyor, kullanıcı ücretsiz planda OLMAYAN
+        // bir özelliği "var" sanıyordu. Satır tek öğe, durum değer olarak.
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(feature.inclusionAccessibilityValue)
     }
 
     private func tint(for feature: PlanFeature) -> Color {
@@ -485,6 +492,19 @@ public struct SubscriptionPaywallView: View {
             Spacer()
         }
         .padding(AuraTheme.Spacing.screenMargin)
+    }
+}
+
+extension PlanFeature {
+    /// VoiceOver'ın satır için okuduğu durum.
+    ///
+    /// Görünümden ayrı bir özellik: hangi bayrağın hangi cümleye gittiği
+    /// görünüm çizmeden sınanabilsin. Ters bağlanırsa erişilebilirlik
+    /// kullanıcısına planlar tam tersi anlatılırdı.
+    var inclusionAccessibilityValue: String {
+        isIncluded
+            ? String(localized: "Planda dahil")
+            : String(localized: "Planda dahil değil")
     }
 }
 

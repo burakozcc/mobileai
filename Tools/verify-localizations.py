@@ -17,7 +17,11 @@ hata sınıfı sessizce geçiyor ve yalnızca o dili kullanan kullanıcıda orta
   3. KATALOGDA OLMAYAN ANAHTAR. Kaynakta `String(localized:)` ile üretilen bir
      anahtarın karşılığı yoksa kullanıcı ham Türkçe anahtarı görür.
 
-Üçü de KAPI (exit 1). Dördüncü bir denetim daha var — SwiftUI dizge
+  4. BELİRSİZ ÇOĞUL. Birden çok sayısal belirteç içeren anahtarda düz plural
+     variation: çoğul biçimin hangi sayıya göre seçileceği belli değil ve
+     Xcode bunu yalnız uyarı olarak geçiyor.
+
+Dördü de KAPI (exit 1). Beşinci bir denetim daha var — SwiftUI dizge
 sabitlerinin (`Text("...")`) anahtarları — ama o UYARI seviyesinde: marka adı
 ve `#Preview` örnek metinleri gibi bilinçli olarak çevrilmeyen doğru
 kullanımlar üretiyor.
@@ -196,6 +200,30 @@ def keys_in_file(path, pattern, escape_percent):
     return out
 
 
+# Sayı alan dönüşümler. `%@` sayılmıyor: nesne, çoğul seçimine girmiyor.
+NUMERIC_CONVERSIONS = set("diouxXfeEgG")
+
+
+def plural_with_many_numbers(base, locs):
+    """İki+ sayısal belirteçli anahtarda düz `variations.plural` kullanan dilleri döndürür.
+
+    NEDEN HATA: `%lld/%lld aksiyon tamamlandı` gibi bir anahtarda düz plural
+    varyantı varken String Catalog çoğul kategorisini HANGİ argümana göre
+    seçeceğini bilemez (Xcode bunu yalnız uyarı olarak geçiyor). Sonuç dile ve
+    çalışma zamanına göre değişiyor: "1/8 acción completada" gibi, sayaca değil
+    paya göre çekilmiş, dilbilgisi bozuk metin. Doğru yol ya düz `stringUnit`
+    ya da her sayıyı adlandıran `substitutions` yapısı — ikincisi `variations`
+    değil `substitutions` altında durduğu için bu kurala takılmıyor.
+    """
+    if base == ("KARIŞIK",):
+        return []                              # zaten ayrı hata olarak raporlandı
+    numeric = [s for s in base if s and s[-1] in NUMERIC_CONVERSIONS]
+    if len(numeric) < 2:
+        return []
+    return [lang for lang, loc in locs.items()
+            if (loc.get("variations") or {}).get("plural")]
+
+
 # ------------------------------------------- 1) katalog iç tutarlılığı (KAPI)
 
 def check_catalog_consistency():
@@ -219,6 +247,15 @@ def check_catalog_consistency():
             locs = entry.get("localizations", {})
             if not locs:
                 continue                       # henüz çevrilmemiş: ayrı konu
+
+            plural_langs = plural_with_many_numbers(base, locs)
+            if plural_langs:
+                errors.append(
+                    "[%s] birden çok sayısal belirteçli anahtarda plural variation (%s): %r\n"
+                    "      Çoğul biçimin hangi sayıya göre seçileceği belirsiz. Ya düz "
+                    "stringUnit kullan ya da Xcode'un substitutions yapısıyla sayıyı adlandır."
+                    % (name, ",".join(sorted(plural_langs)), key[:70])
+                )
 
             missing = [l for l in LANGS if l not in locs]
             if missing:

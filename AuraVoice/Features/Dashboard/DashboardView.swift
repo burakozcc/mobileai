@@ -593,6 +593,14 @@ public struct DashboardView: View {
                 ForEach(viewModel.notes.prefix(4)) { note in
                     NavigationLink {
                         NoteDetailView(note: note)
+                            // `.task { bootstrap }` NavigationStack'in kendisinde;
+                            // yığına itip geri dönmek onu yeniden tetiklemiyor ve
+                            // detayda yeniden işlenen/silinen not listede eski
+                            // hâliyle kalıyordu. Kök içeriğe `.onAppear` koymak
+                            // ilk açılışta ve her sekme dönüşünde `bootstrap` ile
+                            // ÇİFT yükleme yapardı; detayın kapanışı ise tam
+                            // olarak "geri dönüldü" anı.
+                            .onDisappear { Task { await viewModel.reloadNotes() } }
                     } label: {
                         AuraNoteCard(note: note)
                     }

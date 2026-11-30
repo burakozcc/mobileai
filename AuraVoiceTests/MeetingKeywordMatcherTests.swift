@@ -188,9 +188,14 @@ struct MultilingualCalendarTests {
         "জন্মদিনের পার্টি"
     ])
     func ignoresNonMeetingsInEveryLanguage(title: String) {
-        // Eşleşme kelime sınırı kontrol etmeyen bir alt dize araması: kısa
-        // ya da genel bir anahtar kelime buraya sızarsa kullanıcı alakasız
-        // bir etkinlik için kayıt bildirimi alır ve özelliği kapatır.
+        // Latin harfli kelimeler kelime BAŞINDA aranıyor (kısa olanlar
+        // `wholeWordKeywords` ile tam kelime olarak); ama boşlukla ayrılmayan
+        // yazılarda (Çince, Arapça, Hintçe, Bengalce) eşleşme hâlâ kelime
+        // sınırı kontrol etmeyen bir alt dize araması. "网站会话分析" satırı
+        // tam bunu sınıyor: elenen 站会 orada alt dize olarak geçiyordu. O
+        // dillerde kısa ya da genel bir anahtar kelime listeye sızarsa
+        // kullanıcı alakasız bir etkinlik için kayıt bildirimi alır ve
+        // özelliği kapatır.
         let match = MeetingKeywordMatcher.matchedKeyword(inTitle: title)
         #expect(match == nil, "yanlış pozitif: '\(title)' -> \(match ?? "?")")
     }

@@ -644,7 +644,9 @@ public struct NoteDetailView: View {
             HStack(spacing: 6) {
                 if let speaker = block.speakerLabel {
                     // Yerel ayarsız `uppercased()` Türkçe "i"yi "I" yapıyor.
-                    Text(speaker.uppercased(with: Locale.current))
+                    // Tek yardımcıdan geçiyor ki büyük harf kuralı bir yerde
+                    // değişince bütün etiketler birlikte değişsin.
+                    Text(AuraFormat.caps(speaker))
                         .foregroundStyle(accent)
                     Text("·")
                         .foregroundStyle(AuraTheme.onSurfaceVariant)

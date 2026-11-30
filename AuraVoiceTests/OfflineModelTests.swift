@@ -283,3 +283,149 @@ struct IncompleteDownloadCleanupTests {
         #expect(OfflineModelManager.discardIncompleteSpeechDownload(variant: .tiny, in: root) == 0)
     }
 }
+
+// MARK: - Varyant başına tek indirme
+
+/// Testin açana kadar işi bekleten kapı. İptale BİLEREK tepki vermiyor:
+/// "bir bekleyicinin iptali işi durdurmuyor" testinde işin iptal edilip
+/// edilmediği kapı açıldıktan sonra `Task.isCancelled` ile okunuyor.
+private actor UcusKapisi {
+    private var isOpen = false
+    private var pending: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if isOpen { return }
+        await withCheckedContinuation { pending.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        for continuation in pending { continuation.resume() }
+        pending.removeAll()
+    }
+}
+
+private actor UcusSayaci {
+    private(set) var runs = 0
+    private(set) var sawCancellation = false
+    func increment() { runs += 1 }
+    func markCancelled() { sawCancellation = true }
+}
+
+/// Koşul tutana kadar kısa aralıklarla bekler; en fazla ~2 sn. Sabit bir
+/// uyku yerine koşul beklemek, yavaş CI'da yanlış kırmızıyı önlüyor.
+private func bekle(_ condition: () async -> Bool) async {
+    for _ in 0..<400 {
+        if await condition() { return }
+        try? await Task.sleep(for: .milliseconds(5))
+    }
+}
+
+@Suite("Varyant başına tek indirme")
+struct SingleFlightTests {
+
+    @Test("Aynı anahtar için ikinci çağrı yeni iş başlatmıyor, süreni bekliyor")
+    func secondCallJoinsRunningFlight() async throws {
+        // Eskiden aynı varyant iki kez indirilebiliyordu; biri bitince
+        // yaptığı temizlik ötekinin dosyalarını siliyordu.
+        let flights = SingleFlight<Int>()
+        let gate = UcusKapisi()
+        let counter = UcusSayaci()
+        let operation: @Sendable () async throws -> Int = {
+            await counter.increment()
+            await gate.wait()
+            return 42
+        }
+
+        let first = Task { try await flights.run(key: "base", operation: operation) }
+        await bekle { await flights.waiterCount(for: "base") == 1 }
+        let second = Task { try await flights.run(key: "base", operation: operation) }
+        await bekle { await flights.waiterCount(for: "base") == 2 }
+        #expect(await flights.waiterCount(for: "base") == 2)
+
+        await gate.open()
+
+        #expect(try await first.value == 42)
+        #expect(try await second.value == 42)
+        #expect(await counter.runs == 1)
+        #expect(await flights.activeCount == 0)
+    }
+
+    @Test("Farklı anahtarlar birbirini beklemiyor")
+    func differentKeysRunSeparately() async throws {
+        let flights = SingleFlight<Int>()
+        let counter = UcusSayaci()
+
+        let a = try await flights.run(key: "tiny") { await counter.increment(); return 1 }
+        let b = try await flights.run(key: "small") { await counter.increment(); return 2 }
+
+        #expect(a == 1)
+        #expect(b == 2)
+        #expect(await counter.runs == 2)
+    }
+
+    @Test("Biten işten sonra aynı anahtar yeni iş başlatıyor")
+    func finishedFlightIsNotReused() async throws {
+        // Kayıt silinmeseydi başarısız bir indirmenin hatası sonsuza dek
+        // yeniden döndürülürdü.
+        let flights = SingleFlight<Int>()
+        let counter = UcusSayaci()
+
+        _ = try await flights.run(key: "base") { await counter.increment(); return 1 }
+        _ = try await flights.run(key: "base") { await counter.increment(); return 2 }
+
+        #expect(await counter.runs == 2)
+        #expect(await flights.activeCount == 0)
+    }
+
+    @Test("Bir bekleyicinin iptali, öteki beklerken işi durdurmuyor")
+    func cancellingOneWaiterKeepsFlightAlive() async throws {
+        // Kapanan bir görünüm modelinin `deinit`'i ötekinin indirmesini
+        // öldürmemeli.
+        let flights = SingleFlight<Int>()
+        let gate = UcusKapisi()
+        let operation: @Sendable () async throws -> Int = {
+            await gate.wait()
+            return Task.isCancelled ? -1 : 7
+        }
+
+        let first = Task { try await flights.run(key: "base", operation: operation) }
+        await bekle { await flights.waiterCount(for: "base") == 1 }
+        let second = Task { try await flights.run(key: "base", operation: operation) }
+        await bekle { await flights.waiterCount(for: "base") == 2 }
+
+        first.cancel()
+        await bekle { await flights.waiterCount(for: "base") == 1 }
+        #expect(await flights.waiterCount(for: "base") == 1)
+
+        await gate.open()
+
+        // İptal edilen çağıran sonuç ne olursa olsun iptal görüyor.
+        await #expect(throws: CancellationError.self) { try await first.value }
+        #expect(try await second.value == 7)
+    }
+
+    @Test("Bekleyen herkes iptal edince iş de iptal ediliyor")
+    func cancellingLastWaiterCancelsFlight() async throws {
+        let flights = SingleFlight<Int>()
+        let counter = UcusSayaci()
+        let operation: @Sendable () async throws -> Int = {
+            do {
+                try await Task.sleep(for: .seconds(60))
+            } catch {
+                await counter.markCancelled()
+                throw error
+            }
+            return 1
+        }
+
+        let only = Task { try await flights.run(key: "base", operation: operation) }
+        await bekle { await flights.waiterCount(for: "base") == 1 }
+        only.cancel()
+
+        await #expect(throws: CancellationError.self) { try await only.value }
+        // `run` iş bitmeden dönmüyor; bu yüzden bayrak burada kesin.
+        #expect(await counter.sawCancellation)
+        #expect(await flights.activeCount == 0)
+    }
+}

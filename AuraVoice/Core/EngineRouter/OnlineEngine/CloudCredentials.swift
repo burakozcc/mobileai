@@ -38,7 +38,8 @@ public enum CloudProvider: String, Sendable, CaseIterable {
     case anthropic
     case groq
 
-    /// BYOK modunda doğrudan konuşulan ana bilgisayar.
+    /// `.userProvidedKey` rotasında (yalnız test/geliştirme) doğrudan
+    /// konuşulan ana bilgisayar. "BYOK" bir ürün özelliği değil.
     public var directBaseURL: URL {
         switch self {
         case .anthropic: return URL(string: "https://api.anthropic.com")!

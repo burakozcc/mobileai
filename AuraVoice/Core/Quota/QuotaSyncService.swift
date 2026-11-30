@@ -22,6 +22,13 @@
 //  KAPSAM: Bu servis kota İNFAZ ETMİYOR, uzlaştırıyor. İnfaz cihazda kalmak
 //  zorunda çünkü cihaz içi mod ağsız çalışıyor ve soracak kimse yok.
 //
+//  KİMLİK: `deviceId` Keychain'deki kurulum kimliği (`QuotaInstallationID`),
+//  sayaçla aynı ömürde. Sayaç yeniden kurulumda kalırken kimliğin değişmesi
+//  sunucuya aynı tüketimi iki "cihaz" altında gösterirdi.
+//
+//  BİLET DAKİKASI senkrona GİRMİYOR: istekte bozdurulan biletler yok ve
+//  `QuotaManager.apply` sunucu bakiyesini yalnızca PLAN kovasına yazıyor.
+//
 //  Sunucu tarafı sözleşmesi: PROXY-SOZLESMESI.md §5.3.
 //
 
@@ -119,15 +126,28 @@ public actor QuotaSyncService {
     /// hiç görmezdi.
     public static let refreshInterval: TimeInterval = 60 * 60
 
+    /// `deviceId`nin nereden geldiği.
+    ///
+    /// Üretimde Keychain'deki kurulum kimliği (`QuotaInstallationID`): sayaçla
+    /// aynı ömre sahip olduğu için yeniden kurulumda DEĞİŞMİYOR. Eskiden
+    /// `identifierForVendor` gönderiliyordu; o yeniden kurulumda değişirken
+    /// Keychain'deki sayaç kalıyordu ve sunucu aynı ömür boyu tüketimi "yeni
+    /// cihaz" altında ikinci kez görüyordu. Sabit değer yalnızca testler için.
+    private enum DeviceIdSource: Sendable {
+        case fixed(String)
+        case installation(QuotaInstallationID)
+    }
+
     private let quota: QuotaManager
     private let baseURL: URL
     private let store: any CloudCredentialStore
     private let session: URLSession
-    private let deviceId: String
+    private let deviceIdSource: DeviceIdSource
 
     private var lastAttempt: Date?
     private var lastSuccess: Date?
 
+    /// Sabit kimlikli kurulum — testler kullanıyor.
     public init(
         quota: QuotaManager,
         baseURL: URL,
@@ -139,7 +159,26 @@ public actor QuotaSyncService {
         self.baseURL = baseURL
         self.store = store
         self.session = session
-        self.deviceId = deviceId
+        self.deviceIdSource = .fixed(deviceId)
+    }
+
+    /// Kalıcı kurulum kimlikli kurulum — üretim yolu (`makeDefault`).
+    ///
+    /// Kimlik kurulumda değil HER SENKRONDA çözülüyor: uygulama cihaz kilitliyken
+    /// arka planda açılmışsa Keychain o an okunamıyor; kurulumda okunup
+    /// bir kez kaçırılsaydı servis ömrü boyunca kimliksiz kalırdı.
+    public init(
+        quota: QuotaManager,
+        baseURL: URL,
+        store: any CloudCredentialStore,
+        session: URLSession = .shared,
+        installationID: QuotaInstallationID
+    ) {
+        self.quota = quota
+        self.baseURL = baseURL
+        self.store = store
+        self.session = session
+        self.deviceIdSource = .installation(installationID)
     }
 
     /// Uygulamanın varsayılan kurulumu.
@@ -147,13 +186,17 @@ public actor QuotaSyncService {
     /// Proxy rotası yoksa `nil` dönüyor — sunucu henüz yok demektir ve
     /// uygulama çalışmaya devam eder. Sayaç birikmeye devam ettiği için
     /// sunucu geldiğinde tek bir senkronla geçmiş tüketim de bildiriliyor.
+    ///
+    /// `deviceId` artık `DeviceSubject.current()` (identifierForVendor) DEĞİL,
+    /// Keychain'deki kurulum kimliği. Bilet konusu `DeviceSubject` olarak kaldı;
+    /// değişen yalnızca senkronun kimliği.
     @MainActor
     public static func makeDefault(
         quota: QuotaManager = .shared,
         route: CloudRoute = .makeDefault(),
         store: any CloudCredentialStore = KeychainCredentialStore(),
         session: URLSession = .shared,
-        deviceId: String = DeviceSubject.current()
+        installationID: QuotaInstallationID = QuotaInstallationID()
     ) -> QuotaSyncService? {
         guard case let .proxy(baseURL) = route else { return nil }
         return QuotaSyncService(
@@ -161,8 +204,18 @@ public actor QuotaSyncService {
             baseURL: baseURL,
             store: store,
             session: session,
-            deviceId: deviceId
+            installationID: installationID
         )
+    }
+
+    /// `nil` → kimlik şu an güvenilir biçimde bilinmiyor; senkron yapılmamalı.
+    private func resolveDeviceId() -> String? {
+        switch deviceIdSource {
+        case .fixed(let id):
+            return id
+        case .installation(let installation):
+            return installation.resolve()
+        }
     }
 
     // MARK: Senkron
@@ -183,6 +236,15 @@ public actor QuotaSyncService {
         }
 
         lastAttempt = now
+
+        // Kimlik okunamıyorsa (kilitli Keychain) ya da saklanamıyorsa sunucuya
+        // GİDİLMİYOR. Geçici bir kimlikle gitmek, sunucuya aynı sayacı yeni
+        // bir cihaz adıyla göstermek olurdu. Sayaç kümülatif: bekleyen tüketim
+        // bir sonraki denemede kayıpsız gidiyor. Metin teşhis amaçlı (bkz.
+        // `QuotaSyncOutcome.failed`), arayüze çıkmıyor.
+        guard let deviceId = resolveDeviceId() else {
+            return .failed("Kurulum kimliği okunamadı.")
+        }
 
         // Sayaç İSTEKTEN ÖNCE okunuyor; yanıt yoldayken kullanıcı kayıt
         // yapabilir ve o tüketim bu raporun dışında kalır. `QuotaManager.apply`

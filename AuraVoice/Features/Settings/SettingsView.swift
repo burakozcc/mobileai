@@ -119,7 +119,9 @@ public final class SettingsViewModel {
         recordingsDiskBytes = OfflineModelManager.directorySize(at: DatabaseManager.recordingsDirectory)
 
         do {
-            noteCount = try await repository.all().count
+            // `all()` üst sınırlı (500): büyük arşivde `all().count` sayıyı
+            // sessizce 500'de keserdi. `count()` deponun gerçek toplamı.
+            noteCount = try await repository.count()
         } catch {
             noteCount = 0
         }
@@ -521,7 +523,10 @@ public struct SettingsView: View {
                     icon: "lock.shield",
                     iconTint: AuraTheme.primary,
                     title: String(localized: "Gizlilik"),
-                    subtitle: String(localized: "Offline modda veri cihazdan çıkmaz")
+                    // "Veri cihazdan çıkmaz" doğru değildi: offline modda da kota
+                    // senkronu tüketilen saniyeyi ve cihaz kimliğini gönderiyor.
+                    // Söz, gerçekten tutulan kapsamla — ses ve metin — sınırlı.
+                    subtitle: String(localized: "Offline modda ses ve metin cihazdan çıkmaz")
                 ) { EmptyView() }
             }
             .glassSurface()
